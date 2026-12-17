@@ -1,6 +1,10 @@
 package uuid
 
-import "testing"
+import (
+	"crypto/rand"
+	"errors"
+	"testing"
+)
 
 func TestNewIsVersion4AndUnique(t *testing.T) {
 	seen := map[string]bool{}
@@ -21,5 +25,20 @@ func TestIsV4RefusesOtherShapes(t *testing.T) {
 		if IsV4(s) {
 			t.Errorf("IsV4(%q) = true", s)
 		}
+	}
+}
+
+// A failing crypto/rand must not crash the host: the id falls back to one
+// unique within the process, still shaped as a version 4 UUID (N1).
+func TestNewFallsBackWhenRandomnessFails(t *testing.T) {
+	randRead = func([]byte) (int, error) { return 0, errors.New("no entropy") }
+	defer func() { randRead = rand.Read }()
+	seen := map[string]bool{}
+	for i := 0; i < 1000; i++ {
+		id := New()
+		if !IsV4(id) || seen[id] {
+			t.Fatalf("%q: not a v4 uuid, or a duplicate", id)
+		}
+		seen[id] = true
 	}
 }

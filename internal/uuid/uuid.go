@@ -4,17 +4,30 @@ package uuid
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
+	"os"
+	"sync/atomic"
+	"time"
 )
+
+// randRead is crypto/rand.Read; tests replace it.
+var randRead = rand.Read
+
+var fallbackCounter atomic.Uint64
 
 // New returns a random RFC 4122 version 4 UUID in its canonical
 // 8-4-4-4-12 lowercase hex form.
 func New() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	if _, err := randRead(b[:]); err != nil {
 		// crypto/rand does not fail on supported platforms; if it ever
 		// does, a request id is not worth crashing the host application.
-		panic(fmt.Sprintf("endpointblank: crypto/rand failed: %v", err))
+		// Fall back to an id unique within the process (time, process id
+		// and a counter), still shaped as a version 4 UUID. It is not
+		// unpredictable, so New is not used for secrets.
+		binary.BigEndian.PutUint64(b[0:8], uint64(time.Now().UnixNano()))
+		binary.BigEndian.PutUint64(b[8:16], uint64(os.Getpid())<<40^fallbackCounter.Add(1))
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
