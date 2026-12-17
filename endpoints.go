@@ -32,9 +32,8 @@ type Endpoint struct {
 // secret is missing.
 func RegisterEndpoints(ctx context.Context, endpoints []Endpoint) error {
 	c := CurrentConfiguration()
-	if endpoints == nil {
-		endpoints = []Endpoint{}
-	}
+	// A copy, so the caller's slice is not written to.
+	endpoints = append([]Endpoint{}, endpoints...)
 	for i := range endpoints {
 		if endpoints[i].EndpointVersions == nil {
 			endpoints[i].EndpointVersions = []string{}

@@ -358,3 +358,33 @@ func TestFlushConcurrentWithWrites(t *testing.T) {
 		t.Fatalf("%d of 400 rows sent", n)
 	}
 }
+
+// RegisterEndpoints sends a nil version list as [] without writing that into
+// the caller's slice (N4).
+func TestRegisterEndpointsLeavesItsInputAlone(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	endpoints := []Endpoint{{Path: "/students", HTTPMethod: "GET"}}
+	if err := RegisterEndpoints(context.Background(), endpoints); err != nil {
+		t.Fatal(err)
+	}
+	if endpoints[0].EndpointVersions != nil {
+		t.Fatal("the caller's endpoint was changed")
+	}
+	sent := f.callsTo("/api/application_updates")[0].Body["endpoints"].([]any)[0].(map[string]any)
+	if v, ok := sent["endpoint_versions"].([]any); !ok || len(v) != 0 {
+		t.Fatalf("endpoint_versions sent as %#v", sent["endpoint_versions"])
+	}
+}
+
+// Deprecation hands out a copy: the block is shared with the authorization
+// cache entry, so a handler changing it must not change later requests (N5).
+func TestDeprecationReturnsACopy(t *testing.T) {
+	r, st := ensureState(httptest.NewRequest(http.MethodGet, "http://api.example.com/x", nil))
+	shared := map[string]any{"deprecated_at": "2018-12-31T23:59:59Z"}
+	st.setGrant("env", "org", shared)
+	Deprecation(r.Context())["deprecated_at"] = "changed"
+	if shared["deprecated_at"] != "2018-12-31T23:59:59Z" || Deprecation(r.Context())["deprecated_at"] != "2018-12-31T23:59:59Z" {
+		t.Fatal("the shared deprecation block was changed through Deprecation")
+	}
+}

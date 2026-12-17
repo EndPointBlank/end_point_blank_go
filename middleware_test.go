@@ -482,3 +482,26 @@ func TestDelayedModeKeepsAHungLogPlaneOffTheRequestPath(t *testing.T) {
 		t.Fatal("records not sent after the log plane recovered")
 	}
 }
+
+// io.Copy to the ResponseWriter keeps the underlying writer's ReadFrom (the
+// sendfile path), and still sends the deprecation headers first (N8).
+func TestTheRecorderForwardsReadFrom(t *testing.T) {
+	freshConfig(t)
+	r, st := ensureState(httptest.NewRequest(http.MethodGet, "http://api.example.com/x", nil))
+	st.setGrant("env", "org", deprecationBlock)
+	base := httptest.NewRecorder()
+	rec := newResponseRecorder(base, st)
+	var w http.ResponseWriter = rec
+	rf, ok := w.(io.ReaderFrom)
+	if !ok {
+		t.Fatal("the recorder is not an io.ReaderFrom")
+	}
+	n, err := rf.ReadFrom(strings.NewReader("hello"))
+	if err != nil || n != 5 || base.Body.String() != "hello" || base.Code != 200 {
+		t.Fatalf("n=%d err=%v body=%q code=%d", n, err, base.Body.String(), base.Code)
+	}
+	if base.Header().Get("Deprecation") != expectedDeprecation || rec.statusOr(0) != 200 {
+		t.Fatal("the headers were not sent through the recorder")
+	}
+	_ = r
+}

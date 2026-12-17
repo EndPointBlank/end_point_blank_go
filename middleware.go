@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"runtime/debug"
@@ -135,6 +136,13 @@ func (w *responseRecorder) ensureHeader() {
 	if !wrote {
 		w.WriteHeader(http.StatusOK)
 	}
+}
+
+// ReadFrom implements io.ReaderFrom, so io.Copy to the writer keeps the
+// underlying writer's fast path (sendfile) after the headers are sent.
+func (w *responseRecorder) ReadFrom(src io.Reader) (int64, error) {
+	w.ensureHeader()
+	return io.Copy(w.ResponseWriter, src)
 }
 
 // finish sends the implicit 200 of a handler that wrote nothing, so it too

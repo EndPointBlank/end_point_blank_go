@@ -2,6 +2,7 @@ package endpointblank
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"sync"
 
@@ -103,10 +104,10 @@ func SourceOrganizationID(ctx context.Context) string {
 
 // Deprecation is the deprecation block intake returned when authorizing the
 // request (deprecated_at, sunset_at), or nil when the version being called is
-// not deprecated.
+// not deprecated. It is a copy; changing it changes nothing.
 func Deprecation(ctx context.Context) map[string]any {
 	if st := stateFrom(ctx); st != nil {
-		return st.snapshot().deprecation
+		return maps.Clone(st.snapshot().deprecation)
 	}
 	return nil
 }
