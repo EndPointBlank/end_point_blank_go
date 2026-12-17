@@ -541,10 +541,20 @@ it := mgmt.IterAPIPackages(ctx, 0) // every page
 for it.Next() {
 	fmt.Println(it.Item().ID, it.Item().Name)
 }
-if err := it.Err(); err != nil { ... }
+if err := it.Err(); err != nil {
+	return err
+}
+```
 
-// Go 1.23+:
-for pkg, err := range mgmt.IterAPIPackages(ctx, 0).All() { ... }
+On Go 1.23+ range over it:
+
+```go
+for pkg, err := range mgmt.IterAPIPackages(ctx, 0).All() {
+	if err != nil {
+		return err
+	}
+	fmt.Println(pkg.ID, pkg.Name)
+}
 ```
 
 `it.Collect()` reads the rest of the list into a slice.
@@ -794,6 +804,11 @@ go test -race ./...
 
 The tests run against `httptest` fake intake and management servers; nothing calls
 EndPointBlank.
+
+Every Go snippet in this README is compiled: `readme_example_test.go` (and
+`readme_example_go123_test.go` for Go 1.23+ code) holds each one inside a function, and
+`TestREADMEGoSnippetsAreCompiled` fails when a README snippet is not found there verbatim. Change
+both together. The chi and gin snippets are the exception, since the module depends on neither.
 
 ### Layout
 
