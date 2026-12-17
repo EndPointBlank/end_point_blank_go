@@ -260,7 +260,15 @@ func guard(next http.Handler, check func(*http.Request) (*http.Request, error), 
 			// Without Middleware around it, nothing else adds the
 			// deprecation headers.
 			rec := newResponseRecorder(w, st)
-			defer rec.finish()
+			defer func() {
+				// On a panic, write nothing: an outer recovery
+				// middleware (or net/http) must still be able to
+				// answer 500, not find an implicit 200 already sent.
+				if p := recover(); p != nil {
+					panic(p)
+				}
+				rec.finish()
+			}()
 			w = rec
 		}
 		r, err := check(r)

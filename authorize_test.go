@@ -368,3 +368,38 @@ func TestAuthCacheIsBounded(t *testing.T) {
 		t.Fatal("the oldest entry was kept")
 	}
 }
+
+// recoverer is the usual outer recovery middleware: a panic becomes a 500.
+func recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if p := recover(); p != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Without Middleware the guards wrap the writer themselves; a handler panic
+// must leave it untouched, so the outer recoverer's 500 is what the client
+// gets, not an implicit 200 written on the way out (B2).
+func TestAPanicUnderTheGuardsWithoutMiddlewareStaysA500(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	panicking := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { panic("boom") })
+	for name, guard := range map[string]func(http.Handler, ...AuthOption) http.Handler{
+		"Authorized": Authorized, "Authenticated": Authenticated,
+	} {
+		srv := httptest.NewServer(recoverer(guard(panicking)))
+		resp, err := http.Get(srv.URL + "/students/1")
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("%s: a panicking handler answered %d", name, resp.StatusCode)
+		}
+	}
+}
