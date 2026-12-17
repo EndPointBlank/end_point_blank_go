@@ -142,7 +142,7 @@ func WithClientSecret(v string) Option {
 // WithBaseURL sets the control-plane (intake) URL used for authorize,
 // authenticate, access tokens and endpoint registration. A trailing slash is
 // dropped; a URL that already ends in /api is refused, because the SDK
-// appends /api/... itself.
+// appends /api/... itself, and so is one with userinfo (user:password@).
 func WithBaseURL(v string) Option {
 	return func(s *settings) error {
 		if v != "" {
@@ -156,7 +156,8 @@ func WithBaseURL(v string) Option {
 }
 
 // WithLogBaseURL sets the log-plane URL used for request, response, log and
-// error reports. It is never derived from the client ID.
+// error reports. It is never derived from the client ID. A trailing slash is
+// dropped; a URL ending in /api, or with userinfo, is refused.
 func WithLogBaseURL(v string) Option {
 	return func(s *settings) error {
 		if v != "" {
@@ -436,8 +437,14 @@ func (c Configuration) logger() *slog.Logger {
 
 // normalizeBaseURL drops trailing slashes (an unambiguous typo) and refuses a
 // URL already ending in /api, which no stripping can fix: the SDK appends
-// /api/... to it, and intake 404s on /api/api/....
+// /api/... to it, and intake 404s on /api/api/.... It also refuses userinfo
+// (user:password@), which the SDK never sends and would otherwise print
+// wherever it logs the URL; that error does not repeat the value.
 func normalizeBaseURL(value, name string) (string, error) {
+	if hasUserinfo(value) {
+		return "", fmt.Errorf("endpointblank: %s must not carry userinfo (user:password@); the SDK "+
+			"authenticates to EndPointBlank with the client ID and secret", name)
+	}
 	stripped := strings.TrimRight(value, "/")
 	if strings.HasSuffix(stripped, apiSuffix) {
 		return "", fmt.Errorf("endpointblank: %s is set to %q, which already ends in %q. %s must be the "+
@@ -447,6 +454,19 @@ func normalizeBaseURL(value, name string) (string, error) {
 			name, value, apiSuffix, name, apiSuffix, name, stripped, apiSuffix, apiSuffix, name)
 	}
 	return stripped, nil
+}
+
+// hasUserinfo reports whether a URL's authority (between "://" and the
+// first "/", "?" or "#") has an "@".
+func hasUserinfo(u string) bool {
+	_, rest, ok := strings.Cut(u, "://")
+	if !ok {
+		return false
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.Contains(rest, "@")
 }
 
 // app_portal's Organizations.Slug.valid?/1: a domain label of up to 20

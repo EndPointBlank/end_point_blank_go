@@ -276,3 +276,28 @@ func TestConfigurationErrorWhenCredentialsAreMissing(t *testing.T) {
 		t.Fatalf("%q %v", h, err)
 	}
 }
+
+// A base URL with userinfo is refused, as management's is: the SDK logs the
+// intake URL on a failed attempt, which would print the password (N12). The
+// error does not repeat it.
+func TestABaseURLWithUserinfoIsRefused(t *testing.T) {
+	freshConfig(t)
+	for _, opt := range []Option{
+		WithBaseURL("https://user:hunter2@in.example.com"),
+		WithLogBaseURL("https://user:hunter2@log.example.com/"),
+		WithBaseURL("https://hunter2@in.example.com?x=1"),
+	} {
+		err := Configure(opt)
+		if err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	t.Setenv(EnvBaseURL, "https://user:hunter2@in.example.com")
+	if _, err := CurrentConfiguration().BaseURL(); err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("env: err = %v", err)
+	}
+	t.Setenv(EnvBaseURL, "https://in.example.com/path@v1")
+	if _, err := CurrentConfiguration().BaseURL(); err != nil {
+		t.Fatalf("an @ in the path was refused: %v", err)
+	}
+}

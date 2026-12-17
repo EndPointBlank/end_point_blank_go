@@ -77,8 +77,8 @@ of the resolved settings.
 |---|---|---|---|
 | `WithClientID` | `ENDPOINTBLANK_CLIENT_ID` | `""` | Your EndPointBlank client ID. |
 | `WithClientSecret` | `ENDPOINTBLANK_CLIENT_SECRET` | `""` | Your EndPointBlank client secret. |
-| `WithBaseURL` | `ENDPOINTBLANK_BASE_URL` | `https://in.endpointblank.com` | Control-plane API (authorize/authenticate, access tokens, endpoint updates). A URL ending in `/api` is refused: the SDK appends `/api/...` itself. |
-| `WithLogBaseURL` | `ENDPOINTBLANK_LOG_BASE_URL` | `https://log.endpointblank.com` | Log-plane API (requests/responses/logs/application errors). |
+| `WithBaseURL` | `ENDPOINTBLANK_BASE_URL` | `https://in.endpointblank.com` | Control-plane API (authorize/authenticate, access tokens, endpoint updates). A URL ending in `/api` is refused: the SDK appends `/api/...` itself. So is one with userinfo (`user:password@`), which would otherwise be printed wherever the URL is logged. |
+| `WithLogBaseURL` | `ENDPOINTBLANK_LOG_BASE_URL` | `https://log.endpointblank.com` | Log-plane API (requests/responses/logs/application errors). Refused with `/api` or userinfo, like `WithBaseURL`. |
 | `WithAppName` | `ENDPOINTBLANK_APP_NAME` | `""` | Application name reported to the API. |
 | `WithEnvironment` | `ENDPOINTBLANK_ENV` | `""` | Runtime environment name (e.g. `"production"`). |
 | `WithWorkerCount` | — | `4` | Number of background goroutines used with `LogDelayed`. Must be >= 1. |
