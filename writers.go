@@ -74,14 +74,34 @@ func (s *stream) send(ctx context.Context, payloads []map[string]any) {
 
 // delayedWriter queues records (up to 500; more are dropped with a warning)
 // and sends them from background workers in batches of up to four.
+//
+// Each accepted record gets a sequence number and stays in outstanding until
+// its batch has been sent or has failed. Flush waits only for the records
+// accepted before it was called, so steady traffic cannot hold it forever,
+// and it waits on a channel rather than a WaitGroup, whose Add may not race
+// a Wait.
 type delayedWriter struct {
-	stream  *stream
-	queue   chan map[string]any
-	pending sync.WaitGroup
+	stream *stream
+	queue  chan queuedRecord
+
+	mu          sync.Mutex
+	last        uint64              // the sequence number given most recently
+	outstanding map[uint64]struct{} // accepted and not yet sent or failed
+	changed     chan struct{}       // closed, and replaced, when one finishes
+}
+
+type queuedRecord struct {
+	seq     uint64
+	payload map[string]any
 }
 
 func startDelayedWriter(s *stream, workers int) *delayedWriter {
-	d := &delayedWriter{stream: s, queue: make(chan map[string]any, delayedQueueSize)}
+	d := &delayedWriter{
+		stream:      s,
+		queue:       make(chan queuedRecord, delayedQueueSize),
+		outstanding: map[uint64]struct{}{},
+		changed:     make(chan struct{}),
+	}
 	if workers < 1 {
 		workers = 1
 	}
@@ -92,60 +112,112 @@ func startDelayedWriter(s *stream, workers int) *delayedWriter {
 }
 
 func (d *delayedWriter) enqueue(p map[string]any) {
-	d.pending.Add(1)
+	d.mu.Lock()
+	d.last++
+	rec := queuedRecord{seq: d.last, payload: p}
+	d.outstanding[rec.seq] = struct{}{}
+	d.mu.Unlock()
 	select {
-	case d.queue <- p:
+	case d.queue <- rec:
 	default:
-		d.pending.Done()
+		d.finished(rec.seq)
 		logf(slog.LevelWarn, "DelayedWriter queue full, dropping payload")
 	}
 }
 
+// finished marks records sent (or dropped, or failed) and wakes Flush.
+func (d *delayedWriter) finished(seqs ...uint64) {
+	d.mu.Lock()
+	for _, seq := range seqs {
+		delete(d.outstanding, seq)
+	}
+	close(d.changed)
+	d.changed = make(chan struct{})
+	d.mu.Unlock()
+}
+
 func (d *delayedWriter) work() {
 	for first := range d.queue {
-		batch := []map[string]any{first}
+		batch := []queuedRecord{first}
 	drain:
 		for len(batch) < delayedBatchSize {
 			select {
-			case p := <-d.queue:
-				batch = append(batch, p)
+			case r := <-d.queue:
+				batch = append(batch, r)
 			default:
 				break drain
 			}
 		}
 		func() {
+			seqs := make([]uint64, len(batch))
+			payloads := make([]map[string]any, len(batch))
+			for i, r := range batch {
+				seqs[i], payloads[i] = r.seq, r.payload
+			}
 			defer func() {
 				if p := recover(); p != nil {
 					logf(slog.LevelError, fmt.Sprintf("DelayedWriter flush to EndPointBlank failed unexpectedly (%T)", p))
 				}
-				for range batch {
-					d.pending.Done()
-				}
+				d.finished(seqs...)
 			}()
-			d.stream.send(context.Background(), batch)
+			d.stream.send(context.Background(), payloads)
 		}()
 	}
 }
 
-// Flush waits until every report queued in LogDelayed mode has been sent (or
-// has failed and been logged), or until ctx is done. Call it before the
-// process exits. In LogDirect mode it returns at once.
-func Flush(ctx context.Context) error {
-	done := make(chan struct{})
-	go func() {
-		for _, s := range allStreams {
-			if d := s.delayedIfStarted(); d != nil {
-				d.pending.Wait()
+// accepted is the sequence number of the most recent record accepted.
+func (d *delayedWriter) accepted() uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.last
+}
+
+// wait blocks until every record numbered upTo or lower has been sent (or
+// has failed), or until ctx is done.
+func (d *delayedWriter) wait(ctx context.Context, upTo uint64) error {
+	for {
+		d.mu.Lock()
+		pending := false
+		for seq := range d.outstanding {
+			if seq <= upTo {
+				pending = true
+				break
 			}
 		}
-		close(done)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+		changed := d.changed
+		d.mu.Unlock()
+		if !pending {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+}
+
+// Flush waits until every report queued in LogDelayed mode before the call
+// has been sent (or has failed and been logged), or until ctx is done. Call
+// it before the process exits. Reports queued while it waits are not waited
+// for. In LogDirect mode it returns at once.
+func Flush(ctx context.Context) error {
+	type mark struct {
+		d    *delayedWriter
+		upTo uint64
+	}
+	var marks []mark
+	for _, s := range allStreams {
+		if d := s.delayedIfStarted(); d != nil {
+			marks = append(marks, mark{d, d.accepted()})
+		}
+	}
+	for _, m := range marks {
+		if err := m.d.wait(ctx, m.upTo); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *stream) delayedIfStarted() *delayedWriter {

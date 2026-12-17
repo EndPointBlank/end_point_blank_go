@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -282,5 +284,77 @@ func TestLogWithARequestContext(t *testing.T) {
 	}
 	if RequestUUID(context.Background()) != "" || Deprecation(context.Background()) != nil {
 		t.Fatal("state outside a request")
+	}
+}
+
+// Under steady traffic Flush waits for what was queued when it was called,
+// not for a moment with nothing queued at all, which may never come (S3).
+func TestFlushReturnsUnderSteadyTraffic(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f, WithLogMode(LogDelayed), WithWorkerCount(2))
+	var slow atomic.Bool
+	slow.Store(true)
+	f.setRespond(func(recordedCall) (int, any) {
+		if slow.Load() {
+			time.Sleep(20 * time.Millisecond)
+		}
+		return 201, map[string]any{}
+	})
+	stop := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			LogInfo(context.Background(), "steady", map[string]any{"i": i})
+			time.Sleep(200 * time.Microsecond)
+		}
+	}()
+	time.Sleep(100 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := Flush(ctx)
+	close(stop)
+	<-stopped
+	slow.Store(false)
+	drain, cancelDrain := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelDrain()
+	if derr := Flush(drain); derr != nil {
+		t.Fatalf("draining after the traffic stopped: %v", derr)
+	}
+	if err != nil {
+		t.Fatalf("Flush under steady traffic: %v", err)
+	}
+}
+
+func TestFlushConcurrentWithWrites(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f, WithLogMode(LogDelayed), WithWorkerCount(2))
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				LogInfo(context.Background(), "concurrent", nil)
+			}
+		}()
+	}
+	for i := 0; i < 50; i++ {
+		if err := Flush(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wg.Wait()
+	if err := Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.rows("logs")); n != 400 {
+		t.Fatalf("%d of 400 rows sent", n)
 	}
 }
