@@ -43,13 +43,25 @@ type tokenEntry struct {
 // Safe for concurrent use. Get the process-wide instance with Tokens.
 type AccessTokens struct {
 	mu           sync.RWMutex
-	mintMu       sync.Mutex
 	entries      map[string]tokenEntry
 	failures     map[string]TokenResult
 	failureOrder []string
+
+	flightMu sync.Mutex
+	flights  map[string]*mintFlight // by origin
 }
 
-var accessTokens = &AccessTokens{entries: map[string]tokenEntry{}, failures: map[string]TokenResult{}}
+// mintFlight is one mint in progress. At most one runs per origin (scheme,
+// host and port), so callers for URLs under the same base URL share one
+// mint, while a slow mint for one target never holds up another.
+type mintFlight struct {
+	url    string
+	done   chan struct{}
+	result TokenResult
+	err    error
+}
+
+var accessTokens = &AccessTokens{entries: map[string]tokenEntry{}, failures: map[string]TokenResult{}, flights: map[string]*mintFlight{}}
 
 // Tokens returns the process-wide access-token cache.
 func Tokens() *AccessTokens { return accessTokens }
@@ -79,21 +91,85 @@ func (t *AccessTokens) Token(ctx context.Context, baseURL string) (string, error
 // or https URL with a host, a *ConfigurationError when the client ID or
 // secret is missing, and any other error that prevented the mint from being
 // attempted; nothing is recorded for those.
+//
+// One mint runs at a time per origin (scheme, host and port); a caller for
+// the same origin waits for it and then uses the token it cached, or, when it
+// was minting for the very same URL, its result, failure included. Mints for
+// different origins run independently. A mint runs to completion even when
+// every caller waiting for it has gone, so its token is cached for the next;
+// a caller whose ctx is done first gets TokenTransportError (not recorded as
+// a failure) without waiting further.
 func (t *AccessTokens) TokenResult(ctx context.Context, baseURL string) (TokenResult, error) {
 	url, ok := StripURL(baseURL)
 	if !ok {
 		return TokenResult{}, fmt.Errorf("an access token needs a URL: %w", ErrInvalidURL)
 	}
-	if cached, ok := t.cachedResult(url); ok {
-		return cached, nil
-	}
+	origin := originOf(url)
+	for {
+		if cached, ok := t.cachedResult(url); ok {
+			return cached, nil
+		}
+		t.flightMu.Lock()
+		f := t.flights[origin]
+		if f == nil {
+			f = &mintFlight{url: url, done: make(chan struct{})}
+			if t.flights == nil {
+				t.flights = map[string]*mintFlight{}
+			}
+			t.flights[origin] = f
+			go t.fly(context.WithoutCancel(ctx), origin, f)
+		}
+		t.flightMu.Unlock()
 
-	t.mintMu.Lock()
-	defer t.mintMu.Unlock()
-	if cached, ok := t.cachedResult(url); ok {
-		return cached, nil
+		select {
+		case <-ctx.Done():
+			return TokenResult{Outcome: TokenTransportError}, nil
+		case <-f.done:
+		}
+		if f.url == url {
+			return f.result, f.err
+		}
+		// That mint was for another URL of this origin: its token may
+		// cover this one too (checked first thing in the loop); if not,
+		// this URL gets a mint of its own.
 	}
+}
 
+// fly runs f's mint and then releases its waiters. A panic becomes f's error,
+// so it fails the callers rather than the process.
+func (t *AccessTokens) fly(ctx context.Context, origin string, f *mintFlight) {
+	defer func() {
+		if p := recover(); p != nil {
+			f.result, f.err = TokenResult{}, fmt.Errorf("endpointblank: minting an access token panicked (%T)", p)
+		}
+		t.flightMu.Lock()
+		delete(t.flights, origin)
+		t.flightMu.Unlock()
+		close(f.done)
+	}()
+	if cached, ok := t.cachedResult(f.url); ok {
+		f.result = cached
+		return
+	}
+	f.result, f.err = t.mint(ctx, f.url)
+}
+
+// inFlight is the number of mints running.
+func (t *AccessTokens) inFlight() int {
+	t.flightMu.Lock()
+	defer t.flightMu.Unlock()
+	return len(t.flights)
+}
+
+// originOf is the scheme://host[:port] of a stripped URL.
+func originOf(url string) string {
+	scheme, rest, _ := strings.Cut(url, "://")
+	host, _, _ := strings.Cut(rest, "/")
+	return scheme + "://" + host
+}
+
+// mint asks intake for a token for url and records the outcome.
+func (t *AccessTokens) mint(ctx context.Context, url string) (TokenResult, error) {
 	t.mu.RLock()
 	matched := matchKey(url, t.entries)
 	t.mu.RUnlock()

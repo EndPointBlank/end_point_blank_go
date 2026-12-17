@@ -383,3 +383,123 @@ func TestDeprecatedBasicFallbackDoesNotExist(t *testing.T) {
 		t.Fatalf("%q %v", h, err)
 	}
 }
+
+// slowMints makes intake hold every access-token request for a base URL
+// containing slow until release is called, and reports each one arriving.
+func slowMints(t *testing.T, f *fakeIntake, slow string, status int) (arrived <-chan string, release func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	ch := make(chan string, 64)
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(func() {
+		release()
+		// Let a mint still running in the background land before the
+		// next test resets the cache.
+		deadline := time.Now().Add(5 * time.Second)
+		for Tokens().inFlight() > 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+	f.setRespond(func(call recordedCall) (int, any) {
+		if call.Path != "/api/access_token" {
+			return 201, map[string]any{}
+		}
+		base, _ := call.Body["base_url"].(string)
+		if strings.Contains(base, slow) {
+			ch <- base
+			<-gate
+			if status != 201 {
+				return status, map[string]any{"error": "unavailable"}
+			}
+		}
+		return 201, tokenAnswer("tok-"+base, base)
+	})
+	return ch, release
+}
+
+// A mint for one target must not hold up a caller minting for another, and a
+// caller's ctx bounds its wait (S2).
+func TestAMintForAnotherTargetDoesNotBlockACaller(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	arrived, _ := slowMints(t, f, "slow.example.com", 201)
+	go func() { _, _ = Tokens().TokenResult(context.Background(), "https://slow.example.com/a") }()
+	<-arrived
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	result, err := Tokens().TokenResult(ctx, "https://fast.example.com/b")
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("waited %v behind another target's mint", elapsed)
+	}
+	if err != nil || result.Outcome != TokenSuccess || result.Token() != "tok-https://fast.example.com/b" {
+		t.Fatalf("result %+v, err %v", result, err)
+	}
+}
+
+func TestACallersDeadlineBoundsItsWaitForAMintInFlight(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	arrived, release := slowMints(t, f, "slow.example.com", 201)
+	first := make(chan TokenResult, 1)
+	go func() {
+		r, _ := Tokens().TokenResult(context.Background(), "https://slow.example.com/a")
+		first <- r
+	}()
+	<-arrived
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	result, err := Tokens().TokenResult(ctx, "https://slow.example.com/a")
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("waited %v past its deadline", elapsed)
+	}
+	if err != nil || result.Outcome != TokenTransportError {
+		t.Fatalf("result %+v, err %v", result, err)
+	}
+	if _, ok := Tokens().LastFailure("https://slow.example.com/a"); ok {
+		t.Fatal("an abandoned wait was recorded as a failed mint")
+	}
+	// The mint itself carries on for the caller that started it.
+	release()
+	if r := <-first; r.Outcome != TokenSuccess {
+		t.Fatalf("the first caller got %+v", r)
+	}
+	if !Tokens().Exists("https://slow.example.com/a") {
+		t.Fatal("the mint did not land in the cache")
+	}
+}
+
+// Callers that arrive while a mint for their URL is failing share its
+// result instead of each running a mint of their own.
+func TestConcurrentCallersShareOneFailedMint(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	arrived, release := slowMints(t, f, "down.example.com", 503)
+	results := make(chan TokenResult, 10)
+	call := func() {
+		r, _ := Tokens().TokenResult(context.Background(), "https://down.example.com/x")
+		results <- r
+	}
+	go call()
+	<-arrived
+	var wg sync.WaitGroup
+	for i := 0; i < 9; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); call() }()
+	}
+	time.Sleep(100 * time.Millisecond) // let them reach the wait
+	release()
+	wg.Wait()
+	for i := 0; i < 10; i++ {
+		if r := <-results; r.Outcome != TokenServerError || r.Status != 503 {
+			t.Fatalf("result %+v", r)
+		}
+	}
+	if n := len(f.callsTo("/api/access_token")); n != 1 {
+		t.Fatalf("%d mints for one failing target", n)
+	}
+}
