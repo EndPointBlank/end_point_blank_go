@@ -506,6 +506,17 @@ func (c Configuration) logs(level slog.Level) bool {
 // logger would re-enter the log package; tests replace it.
 var stderrDiagnostics = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
+// The choice of logger above relies on unexported stdlib names, matched by
+// string: the type *slog.defaultHandler (isStdDefaultHandler), the type
+// *slog.handlerWriter (logOutputIsSlog), and the functions log.(*Logger).*
+// and log/slog.(*handlerWriter).Write (insideLogPackage). If a Go release
+// renames any of them, nothing fails to build: the deadlock or the
+// diagnostics loop comes back silently. The regression tests in
+// slog_test.go (TestRestoringTheStdDefaultAfterTheSDKHandlerDoesNotDeadlock,
+// TestAFailingLogPlaneDoesNotFeedSDKDiagnosticsBackInDelayedMode and
+// TestNoSDKDiagnosticReachesTheLogPlaneInDirectMode) run against the real
+// stdlib and are the guard: run them on every Go upgrade.
+
 // insideLogPackage reports whether the calling goroutine is inside a
 // *log.Logger's output (which holds that logger's lock while it writes) or
 // slog's adapter from the log package to a slog handler. It cannot ask the
