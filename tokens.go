@@ -20,6 +20,16 @@ const (
 	failureCap = 64
 )
 
+// mintBudget bounds a mint running in the background. It is detached from
+// its callers' contexts (so its token is cached for the next caller even when
+// they have all gone), and an *http.Client from WithHTTPClient may have no
+// Timeout of its own: without a bound, one response that never completes
+// would hold the origin's flight, and every later caller for that origin,
+// for the life of the process. The budget covers the default client's worst
+// case (3 attempts of 15 seconds, plus the waits between them). Tests
+// replace it.
+var mintBudget = 50 * time.Second
+
 // nowFunc is the clock for the token and authorization caches; tests
 // replace it.
 var nowFunc = time.Now
@@ -96,9 +106,11 @@ func (t *AccessTokens) Token(ctx context.Context, baseURL string) (string, error
 // the same origin waits for it and then uses the token it cached, or, when it
 // was minting for the very same URL, its result, failure included. Mints for
 // different origins run independently. A mint runs to completion even when
-// every caller waiting for it has gone, so its token is cached for the next;
-// a caller whose ctx is done first gets TokenTransportError (not recorded as
-// a failure) without waiting further.
+// every caller waiting for it has gone, so its token is cached for the next,
+// but never for longer than 50 seconds; a caller whose ctx is done first gets
+// TokenTransportError (not recorded as a failure) without waiting further. A
+// caller whose ctx is already done when it arrives gets the same and starts
+// no mint.
 func (t *AccessTokens) TokenResult(ctx context.Context, baseURL string) (TokenResult, error) {
 	target, ok := StripURL(baseURL)
 	if !ok {
@@ -108,6 +120,9 @@ func (t *AccessTokens) TokenResult(ctx context.Context, baseURL string) (TokenRe
 	for {
 		if cached, ok := t.cachedResult(target); ok {
 			return cached, nil
+		}
+		if ctx.Err() != nil {
+			return TokenResult{Outcome: TokenTransportError}, nil
 		}
 		t.flightMu.Lock()
 		f := t.flights[origin]
@@ -138,6 +153,8 @@ func (t *AccessTokens) TokenResult(ctx context.Context, baseURL string) (TokenRe
 // fly runs f's mint and then releases its waiters. A panic becomes f's error,
 // so it fails the callers rather than the process.
 func (t *AccessTokens) fly(ctx context.Context, origin string, f *mintFlight) {
+	ctx, cancel := context.WithTimeout(ctx, mintBudget)
+	defer cancel()
 	defer func() {
 		if p := recover(); p != nil {
 			f.result, f.err = TokenResult{}, fmt.Errorf("endpointblank: minting an access token panicked (%T)", p)

@@ -294,6 +294,10 @@ func WithDeriveBaseURLFromClientID(v bool) Option {
 
 // WithHTTPClient sets the *http.Client used for calls to intake. The default
 // has a 3 second connect timeout and a 5 second wait for response headers.
+// Give yours a Timeout too: some intake calls (the log plane, for one) are
+// not bound by a caller's context and wait as long as the client does. A
+// background access-token mint is cut off after 50 seconds whatever the
+// client.
 //
 // The SDK header is set under the exact name "x-epb-sdk", not the canonical
 // "X-Epb-Sdk", so the wire matches the other SDKs; a RoundTripper of yours

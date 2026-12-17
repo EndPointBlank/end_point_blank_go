@@ -503,3 +503,72 @@ func TestConcurrentCallersShareOneFailedMint(t *testing.T) {
 		t.Fatalf("%d mints for one failing target", n)
 	}
 }
+
+// A mint detached from its callers must still end: with a client that has no
+// Timeout (as WithHTTPClient allows) and an intake that never answers the
+// first mint, the origin used to stay wedged on that flight for good, and
+// every later caller failed even after intake recovered (R1).
+func TestAStalledMintWithATimeoutlessClientDoesNotWedgeTheOrigin(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f, WithHTTPClient(&http.Client{}))
+	prev := mintBudget
+	mintBudget = 300 * time.Millisecond
+	t.Cleanup(func() { mintBudget = prev })
+
+	gate := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(gate) }) })
+	var stalled sync.Once
+	f.setRespond(func(call recordedCall) (int, any) {
+		if call.Path != "/api/access_token" {
+			return 201, map[string]any{}
+		}
+		first := false
+		stalled.Do(func() { first = true })
+		if first {
+			<-gate // intake accepted the request and never answers it
+		}
+		base, _ := call.Body["base_url"].(string)
+		return 201, tokenAnswer("tok-2", base)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if r, _ := Tokens().TokenResult(ctx, "https://wedge.example.com/a"); r.Outcome != TokenTransportError {
+		t.Fatalf("first caller got %+v", r)
+	}
+	// Intake is healthy again; once the stalled mint gives up, the origin
+	// is free.
+	deadline := time.Now().Add(2 * time.Second)
+	for Tokens().inFlight() > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel2()
+	r, err := Tokens().TokenResult(ctx2, "https://wedge.example.com/a")
+	if err != nil || r.Outcome != TokenSuccess {
+		t.Fatalf("a caller after the stalled mint got %+v, %v (mints %d, in flight %d)",
+			r, err, len(f.callsTo("/api/access_token")), Tokens().inFlight())
+	}
+}
+
+// A caller whose ctx is already done gets TokenTransportError without
+// starting a mint (R2).
+func TestACallerWhoseContextIsDoneStartsNoMint(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r, err := Tokens().TokenResult(ctx, "https://done.example.com/a")
+	if err != nil || r.Outcome != TokenTransportError {
+		t.Fatalf("result %+v, err %v", r, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for Tokens().inFlight() > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := len(f.callsTo("/api/access_token")); n != 0 {
+		t.Fatalf("%d mints started for a caller that had already gone", n)
+	}
+}
