@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/EndPointBlank/end_point_blank_go/internal/logctx"
 )
 
 const (
@@ -169,16 +171,12 @@ func describeTransport(err error) string {
 	return fmt.Sprintf("%T", errors.Unwrap(err))
 }
 
-type internalLogKey struct{}
-
 // isInternal reports whether a context carries the marker the SDK puts on
 // its own log records, so the slog Handler never reports the SDK's own
 // diagnostics back to intake.
-func isInternal(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(internalLogKey{}) != nil
-}
+func isInternal(ctx context.Context) bool { return logctx.IsInternal(ctx) }
 
-var internalCtx = context.WithValue(context.Background(), internalLogKey{}, true)
+var internalCtx = logctx.Context()
 
 func (c Configuration) log(level slog.Level, msg string, args ...any) {
 	c.logger().Log(internalCtx, level, "[EndPointBlank] "+msg, args...)
