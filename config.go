@@ -2,9 +2,11 @@ package endpointblank
 
 import (
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -311,10 +313,11 @@ func WithHTTPClient(c *http.Client) Option {
 // slog.Default()). The SDK never logs a credential.
 //
 // One exception to the default: when slog.Default() is stdlib's own handler
-// and the diagnostic arises inside the log package (its output was pointed
-// at a SlogHandler by slog.SetDefault and not pointed back when the default
-// was restored), it is written straight to os.Stderr instead, because going
-// through the log package again would deadlock.
+// and the log package's output leads to a slog handler (slog.SetDefault
+// pointed it at one, and restoring stdlib's handler did not point it back),
+// or the diagnostic arises inside a *log.Logger, it is written straight to
+// os.Stderr instead. Going through the log package there would deadlock, or
+// hand the diagnostic to a SlogHandler as an application log.
 func WithLogger(l *slog.Logger) Option { return func(s *settings) error { s.logger = l; return nil } }
 
 // Configuration is a snapshot of the settings, read with CurrentConfiguration.
@@ -454,16 +457,36 @@ func (c Configuration) logger(level slog.Level) *slog.Logger {
 	if !l.Enabled(internalCtx, level) {
 		return nil
 	}
-	if c.s.logger == nil && isStdDefaultHandler(l.Handler()) && insideLogPackage() {
-		// stdlib's handler writes through the log package, and this
-		// goroutine is already inside it: log output was pointed at a
-		// slog handler (slog.SetDefault to a SlogHandler, then back to
+	if c.s.logger != nil || !isStdDefaultHandler(l.Handler()) {
+		return l
+	}
+	// stdlib's handler writes through the log package.
+	if insideLogPackage() {
+		// This goroutine is already inside it: log output was pointed at
+		// a slog handler (slog.SetDefault to a SlogHandler, then back to
 		// stdlib's handler, which does not undo the redirect), and that
 		// handler is what failed. The log package's lock is held, so
 		// going through it again would deadlock.
 		return stderrDiagnostics
 	}
+	if logOutputIsSlog() {
+		// Not inside it, but its output still leads to a slog handler
+		// (the same redirect). That adapter logs with a fresh context,
+		// so the SDK's marker is lost on the way: a SlogHandler there
+		// would send the diagnostic to the log plane as an application
+		// log, and in LogDelayed mode each failed send would raise the
+		// next diagnostic, for as long as the log plane fails.
+		return stderrDiagnostics
+	}
 	return l
+}
+
+// logOutputIsSlog reports whether the log package's output is slog's adapter
+// to a slog handler, which slog.SetDefault installs for any handler but
+// stdlib's own. Never call it inside the log package: log.Writer takes the
+// lock the log package holds while it writes.
+func logOutputIsSlog() bool {
+	return reflect.TypeOf(log.Writer()).String() == "*slog.handlerWriter"
 }
 
 func (c Configuration) configuredLogger() *slog.Logger {
