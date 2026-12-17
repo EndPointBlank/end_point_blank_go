@@ -93,7 +93,7 @@ of the resolved settings.
 | `WithMaskHook` | — | none | `func(payload map[string]any, recordType string) map[string]any` run after rule-based masking. |
 | `WithDeriveBaseURLFromClientID` | — | `false` | Derive the intake hostname from a slug-prefixed client ID when no base URL is set. See [Intake hostname from the client ID](#intake-hostname-from-the-client-id). |
 | `WithHTTPClient` | — | 3s connect, 5s to response headers | The `*http.Client` used for calls to EndPointBlank. |
-| `WithLogger` | — | `slog.Default()` | Where the SDK writes its own diagnostics. It never logs a credential. |
+| `WithLogger` | — | `slog.Default()` | Where the SDK writes its own diagnostics. It never logs a credential. A diagnostic that would re-enter the `log` package (see [log reporting](#error-requestresponse-and-log-reporting)) goes straight to `os.Stderr`. |
 
 ### Cache TTL
 
@@ -392,6 +392,13 @@ The SDK's own diagnostics are never sent back through it. Do not forward to
 writes through the `log` package, and `slog.SetDefault` points the `log` package back at the new
 handler, so the two would call each other forever. `NewSlogHandler` replaces that handler with a
 `slog.TextHandler` (Info level) on the `log` package's current output rather than deadlock.
+
+Restoring the old default afterwards (`slog.SetDefault(old)`, as test helpers do) does not point
+the `log` package back at stderr: stdlib leaves it writing into the SDK handler. If that handler
+then fails to send and the SDK's diagnostic would go to stdlib's default handler, which writes
+through the `log` package whose lock the outer `log.Print` holds, the SDK writes the diagnostic
+straight to `os.Stderr` instead. Call `log.SetOutput(os.Stderr)` after restoring if you want
+`log` output to stop reaching EndPointBlank.
 
 Reports are sent before returning (`LogDirect`, the default, the same as the Python SDK) or queued
 onto background goroutines (`LogDelayed`, `WithWorkerCount` workers). All writer failures are

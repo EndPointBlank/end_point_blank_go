@@ -1,10 +1,12 @@
 package endpointblank
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 )
@@ -91,4 +93,65 @@ func TestStdDefaultHandlerAsNextStillForwards(t *testing.T) {
 		deadlocked()
 		t.Fatal("deadlock")
 	}
+}
+
+// QA SHOULD-FIX-1: install the SDK handler as slog's default, then restore
+// stdlib's. Restoring a *slog.defaultHandler does not re-point the log
+// package, so log output still flows into the SDK handler. When that
+// handler's send fails, the SDK's diagnostic must not go to slog.Default()
+// (stdlib's handler, which writes through the log package whose mutex the
+// outer log.Print already holds): that deadlocked every goroutine that logged.
+func TestRestoringTheStdDefaultAfterTheSDKHandlerDoesNotDeadlock(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f, WithLogBaseURL("http://127.0.0.1:1")) // log plane down
+	var diag syncBuffer
+	prevDiag := stderrDiagnostics
+	stderrDiagnostics = slog.New(slog.NewTextHandler(&diag, nil))
+	t.Cleanup(func() { stderrDiagnostics = prevDiag })
+	deadlocked := installStdDefault(t)
+
+	old := slog.Default()
+	slog.SetDefault(slog.New(NewSlogHandler(&SlogHandlerOptions{Next: slog.NewTextHandler(io.Discard, nil)})))
+	slog.SetDefault(old) // e.g. a test helper restoring the default
+
+	if !returnsWithin(3*time.Second, func() { log.Print("hello") }) {
+		deadlocked()
+		t.Fatal("log.Print did not return: the SDK's diagnostic re-entered the log package")
+	}
+	if !contains(diag.String(), "[EndPointBlank]") {
+		t.Fatalf("the SDK's diagnostic was lost: %q", diag.String())
+	}
+}
+
+// With nothing redirected, the SDK's diagnostics still go to slog.Default()
+// (and so follow log.SetOutput).
+func TestDiagnosticsFollowTheStdDefaultWhenTheLogPackageIsNotRedirected(t *testing.T) {
+	freshConfig(t)
+	deadlocked := installStdDefault(t)
+	var out syncBuffer
+	log.SetOutput(&out)
+	if !returnsWithin(2*time.Second, func() { CurrentConfiguration().log(slog.LevelError, "an SDK diagnostic") }) {
+		deadlocked()
+		t.Fatal("deadlock")
+	}
+	if !contains(out.String(), "[EndPointBlank] an SDK diagnostic") {
+		t.Fatalf("log output %q", out.String())
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

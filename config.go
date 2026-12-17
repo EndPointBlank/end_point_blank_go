@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -308,6 +309,12 @@ func WithHTTPClient(c *http.Client) Option {
 
 // WithLogger sets the logger the SDK writes its own diagnostics to (default
 // slog.Default()). The SDK never logs a credential.
+//
+// One exception to the default: when slog.Default() is stdlib's own handler
+// and the diagnostic arises inside the log package (its output was pointed
+// at a SlogHandler by slog.SetDefault and not pointed back when the default
+// was restored), it is written straight to os.Stderr instead, because going
+// through the log package again would deadlock.
 func WithLogger(l *slog.Logger) Option { return func(s *settings) error { s.logger = l; return nil } }
 
 // Configuration is a snapshot of the settings, read with CurrentConfiguration.
@@ -442,7 +449,39 @@ func (c Configuration) logger() *slog.Logger {
 	if c.s.logger != nil {
 		return c.s.logger
 	}
-	return slog.Default()
+	l := slog.Default()
+	if isStdDefaultHandler(l.Handler()) && insideLogPackage() {
+		// stdlib's handler writes through the log package, and this
+		// goroutine is already inside it: log output was pointed at a
+		// slog handler (slog.SetDefault to a SlogHandler, then back to
+		// stdlib's handler, which does not undo the redirect), and that
+		// handler is what failed. The log package's lock is held, so
+		// going through it again would deadlock.
+		return stderrDiagnostics
+	}
+	return l
+}
+
+// stderrDiagnostics is where the SDK's diagnostics go when the default
+// logger would re-enter the log package; tests replace it.
+var stderrDiagnostics = slog.New(slog.NewTextHandler(os.Stderr, nil))
+
+// insideLogPackage reports whether the calling goroutine is inside a
+// *log.Logger's output (which holds that logger's lock while it writes) or
+// slog's adapter from the log package to a slog handler. It cannot ask the
+// log package: log.Writer takes the same lock.
+func insideLogPackage() bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	for {
+		f, more := frames.Next()
+		if strings.HasPrefix(f.Function, "log.(*Logger).") || f.Function == "log/slog.(*handlerWriter).Write" {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // normalizeBaseURL drops trailing slashes (an unambiguous typo) and refuses a
