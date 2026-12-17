@@ -24,9 +24,9 @@ wire contract.
   a configured function or `WithRoutePattern`, and normalized to `/students/{id}`. Refusals carry
   intake's status (401, 403, ..., 503 when intake did not answer). Granted results are cached for
   the cache TTL. `Deprecation` and `Sunset` headers are added for a deprecated version.
-- **Reporting.** Request, response, log and error records with the sensitive-header list removed,
-  client-side masking (JSONPath subset and RE2 regex with `$n` backreferences), string, JSON and
-  XML truncators, the reported base URL (`X-Forwarded-*`, last hop) and source IP.
+- **Reporting.** Request, response, log and error records with the sensitive-header list removed
+  (read-only: `SensitiveHeaderNames`, `IsSensitiveHeader`), client-side masking (JSONPath subset
+  and RE2 regex with `$n` backreferences), string, JSON and XML truncators, the reported base URL (`X-Forwarded-*`, last hop) and source IP.
   `ReportError`, `Log*`, an `slog.Handler` (`NewSlogHandler`) and `Flush`.
 - **Endpoint registration.** `RegisterEndpoints`, `EndpointsForPattern` and a `Router` that
   remembers the routes registered on a `ServeMux`.

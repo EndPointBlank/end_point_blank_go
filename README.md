@@ -464,7 +464,7 @@ sending it unmasked. Stacktraces and log messages are never masked.
 records drop these headers, whatever their letter case: `Authorization`, `Proxy-Authorization`,
 `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`,
 `X-Refresh-Token`, `X-Amz-Security-Token`, `X-Csrf-Token`, `X-Xsrf-Token`, `X-Goog-Api-Key` and
-`Ocp-Apim-Subscription-Key` (`endpointblank.SensitiveHeaders`). They are left out of the record,
+`Ocp-Apim-Subscription-Key` (`endpointblank.SensitiveHeaderNames()`, `endpointblank.IsSensitiveHeader`). They are left out of the record,
 not masked: they are not in the payload the rules and hook receive.
 
 ## Management API
@@ -791,7 +791,7 @@ EndPointBlank.
 ├── slog.go               # slog.Handler sending to EndPointBlank
 ├── masking.go            # client-side masking engine (JSONPath subset + regex)
 ├── truncate.go           # string/JSON/XML truncators
-├── sensitiveheaders.go   # SensitiveHeaders: never sent in a request or response record
+├── sensitiveheaders.go   # SensitiveHeaderNames: never sent in a request or response record
 ├── endpoints.go          # RegisterEndpoints, EndpointsForPattern, Router
 ├── internal/             # uuid, SDK log marker
 └── management/           # management API client (/api/v1)

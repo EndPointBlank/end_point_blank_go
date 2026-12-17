@@ -31,7 +31,7 @@ import (
 //     reported, and neither is a panic with an *UnauthorizedError, which is
 //     recorded with its own status.
 //
-// Credential and cookie headers are never sent (see SensitiveHeaders), and
+// Credential and cookie headers are never sent (see SensitiveHeaderNames), and
 // the masking rules run on every record. Wrap the outermost handler, e.g. a
 // ServeMux, so the matched route is known.
 func Middleware(next http.Handler) http.Handler {

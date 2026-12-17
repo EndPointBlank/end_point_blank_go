@@ -2,14 +2,16 @@ package endpointblank
 
 import (
 	"net/http"
+	"sort"
 	"strings"
 )
 
-// SensitiveHeaders are the lower-cased names of the headers left out of
+// sensitiveHeaders are the lower-cased names of the headers left out of
 // every request and response record, in any letter case. They are dropped
 // before masking runs, not masked: no rule and no hook sees them. Every SDK
-// and intake's ingest drop this same set.
-var SensitiveHeaders = map[string]struct{}{
+// and intake's ingest drop this same set. Unexported, and never handed out,
+// so nothing can weaken it or race the request path reading it.
+var sensitiveHeaders = map[string]struct{}{
 	"authorization":             {},
 	"proxy-authorization":       {},
 	"cookie":                    {},
@@ -27,10 +29,22 @@ var SensitiveHeaders = map[string]struct{}{
 }
 
 // IsSensitiveHeader reports whether a header called name, in any letter
-// case, is never sent.
+// case, is never sent in a request or response record.
 func IsSensitiveHeader(name string) bool {
-	_, ok := SensitiveHeaders[strings.ToLower(name)]
+	_, ok := sensitiveHeaders[strings.ToLower(name)]
 	return ok
+}
+
+// SensitiveHeaderNames returns the lower-cased names of the headers never
+// sent in a request or response record, sorted. It is a copy: changing it
+// changes nothing.
+func SensitiveHeaderNames() []string {
+	names := make([]string, 0, len(sensitiveHeaders))
+	for name := range sensitiveHeaders {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // recordHeaders is h as a record's headers: one string per name (several
