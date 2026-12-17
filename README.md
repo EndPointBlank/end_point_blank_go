@@ -342,8 +342,9 @@ a cached request is named too.
 
 - gives the request a per-request store in its context, with the id from `X-Request-Id` if
   present, else a generated UUID (`endpointblank.RequestUUID(ctx)`);
-- sends the request record before the handler runs (the body is copied, up to 1 MiB, and handed
-  on whole);
+- sends the request record before the handler runs (a body with a declared `Content-Length` is
+  copied, up to 1 MiB, and handed on whole; a body of unknown length, such as a chunked upload or
+  an HTTP/2 stream, is not read, so streaming handlers start at once, and is reported as `null`);
 - adds the `Deprecation` and `Sunset` headers when the authorized version is deprecated;
 - sends the response record after the handler returns, with the status and headers the caller
   received;

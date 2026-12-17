@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 var (
@@ -382,5 +383,56 @@ func TestMiddlewareOverARealServer(t *testing.T) {
 	host, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
 	if req["host"] != host || jsonNumber(t, req["port"]) == 0 || port == "" {
 		t.Fatalf("%v", req)
+	}
+}
+
+// A body of unknown length (chunked, a pipe, an HTTP/2 stream) is not read
+// before the handler runs: the handler must start at once, as Python's
+// writer reads only CONTENT_LENGTH bytes (S1).
+func TestABodyOfUnknownLengthDoesNotHoldBackTheHandler(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	r := httptest.NewRequest(http.MethodPost, "http://api.example.com/upload", nil)
+	r.Body, r.ContentLength = pr, -1
+	go func() { _, _ = pw.Write([]byte("hello")) }() // and the stream stays open
+
+	ran := make(chan string, 1)
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := make([]byte, 5)
+		_, _ = io.ReadFull(r.Body, b)
+		ran <- string(b)
+	}))
+	go h.ServeHTTP(httptest.NewRecorder(), r)
+	select {
+	case got := <-ran:
+		if got != "hello" {
+			t.Fatalf("handler read %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the handler did not run while the body stream was open")
+	}
+	req := f.rows("requests")
+	if len(req) != 1 || req[0]["request"] != nil {
+		t.Fatalf("request rows %v", req)
+	}
+}
+
+func TestADeclaredBodyIsReportedUpToTheCapAndHandedOnWhole(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	body := strings.Repeat("a", MaxReportedRequestBody) + "tail"
+	var got int
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = len(b)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "http://api.example.com/upload", strings.NewReader(body)))
+	if got != len(body) {
+		t.Fatalf("handler read %d bytes, want %d", got, len(body))
+	}
+	if n := len(f.rows("requests")[0]["request"].(string)); n != MaxReportedRequestBody {
+		t.Fatalf("reported %d bytes", n)
 	}
 }

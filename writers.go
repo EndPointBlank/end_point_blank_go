@@ -19,8 +19,8 @@ const (
 	delayedQueueSize = 500
 	delayedBatchSize = 4
 	// MaxReportedRequestBody is how much of an inbound request body is
-	// copied into its request record. The handler still reads the whole
-	// body.
+	// copied into its request record. Only a body with a declared
+	// Content-Length is copied; the handler still reads the whole body.
 	MaxReportedRequestBody = 1 << 20
 	sentAtLayout           = "2006-01-02T15:04:05.000000+00:00"
 )
@@ -166,13 +166,17 @@ func mask(c Configuration, payload map[string]any, recordType string) (out map[s
 	return ApplyMasking(payload, recordType, c.MaskingRules(), c.s.maskHook), true
 }
 
-// readBody copies up to MaxReportedRequestBody bytes of r's body for the
-// request record and puts the body back, whole, for the handler.
+// readBody copies the first min(Content-Length, MaxReportedRequestBody)
+// bytes of r's body for the request record and puts the body back, whole,
+// for the handler. A body of unknown length (chunked, streamed, HTTP/2
+// without Content-Length) is not read and is reported as null, as Python
+// reads exactly CONTENT_LENGTH bytes: reading it would hold the handler back
+// until the client sent a full buffer or closed the stream.
 func readBody(r *http.Request) any {
-	if r.Body == nil || r.Body == http.NoBody {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength <= 0 {
 		return nil
 	}
-	head, err := io.ReadAll(io.LimitReader(r.Body, MaxReportedRequestBody))
+	head, err := io.ReadAll(io.LimitReader(r.Body, min(r.ContentLength, MaxReportedRequestBody)))
 	r.Body = struct {
 		io.Reader
 		io.Closer

@@ -16,8 +16,10 @@ import (
 //   - it gives the request a per-request store in its context, with the id
 //     from X-Request-Id or a generated UUID, so the request, response, log and
 //     error records of one request correlate;
-//   - it sends the request record before next runs (the body is copied, up to
-//     MaxReportedRequestBody bytes, and handed on whole);
+//   - it sends the request record before next runs (a body with a declared
+//     Content-Length is copied, up to MaxReportedRequestBody bytes, and
+//     handed on whole; a body of unknown length, such as a chunked upload or
+//     a stream, is not read and is reported as null);
 //   - it adds the Deprecation and Sunset headers when the authorized version
 //     is deprecated, leaving alone any the handler set itself;
 //   - it sends the response record after next returns, with the status and
