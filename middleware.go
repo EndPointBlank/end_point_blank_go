@@ -20,7 +20,10 @@ import (
 //   - it sends the request record before next runs (a body with a declared
 //     Content-Length is copied, up to MaxReportedRequestBody bytes, and
 //     handed on whole; a body of unknown length, such as a chunked upload or
-//     a stream, is not read and is reported as null);
+//     a stream, is not read and is reported as null). Because that copy
+//     happens before next runs, a client sending Expect: 100-continue is
+//     told to continue before Authorized can refuse it, and a slow upload
+//     delays next until up to MaxReportedRequestBody bytes have arrived;
 //   - it adds the Deprecation and Sunset headers when the authorized version
 //     is deprecated, leaving alone any the handler set itself;
 //   - it sends the response record after next returns, with the status and

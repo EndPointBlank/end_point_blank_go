@@ -284,6 +284,12 @@ endpointblank.Authorized(handler, endpointblank.OnRefusal(
 | any other non-201 | that status, verbatim |
 | nothing at all | `503`: the check could not be made |
 
+The check is made on the request's context, up to 3 attempts with the default client's 15-second
+timeout each, so an intake that accepts the connection and then stalls can hold an inbound
+request for about **45 seconds** before it is answered `503` (an intake that sends no response
+headers at all is given up on after 5 seconds per attempt). Put a deadline on the request's
+context, or pass a client with a shorter `Timeout` to `WithHTTPClient`, if that is too long.
+
 For routers whose middleware is not an `http.Handler` wrapper, `endpointblank.Authorize(r)` and
 `endpointblank.Authenticate(r)` make the same check and return the request carrying the grant, or
 the `*UnauthorizedError`.
