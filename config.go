@@ -445,12 +445,16 @@ func (c Configuration) ResponsesURL() (string, error) {
 	return c.logURL("/api/application_responses")
 }
 
-func (c Configuration) logger() *slog.Logger {
-	if c.s.logger != nil {
-		return c.s.logger
+// logger returns the logger a diagnostic at level goes to, or nil when no
+// logger would write it. The level is checked first, so a dropped diagnostic
+// (the per-request Debug lines, with the default logger) costs neither the
+// stack walk below nor the message.
+func (c Configuration) logger(level slog.Level) *slog.Logger {
+	l := c.configuredLogger()
+	if !l.Enabled(internalCtx, level) {
+		return nil
 	}
-	l := slog.Default()
-	if isStdDefaultHandler(l.Handler()) && insideLogPackage() {
+	if c.s.logger == nil && isStdDefaultHandler(l.Handler()) && insideLogPackage() {
 		// stdlib's handler writes through the log package, and this
 		// goroutine is already inside it: log output was pointed at a
 		// slog handler (slog.SetDefault to a SlogHandler, then back to
@@ -460,6 +464,19 @@ func (c Configuration) logger() *slog.Logger {
 		return stderrDiagnostics
 	}
 	return l
+}
+
+func (c Configuration) configuredLogger() *slog.Logger {
+	if c.s.logger != nil {
+		return c.s.logger
+	}
+	return slog.Default()
+}
+
+// logs reports whether a diagnostic at level may be written, so a caller can
+// skip building its message. It is only the level check: no stack walk.
+func (c Configuration) logs(level slog.Level) bool {
+	return c.configuredLogger().Enabled(internalCtx, level)
 }
 
 // stderrDiagnostics is where the SDK's diagnostics go when the default

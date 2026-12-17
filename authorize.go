@@ -38,7 +38,9 @@ func endpointAuthorize(ctx context.Context, st *requestState, r *http.Request, p
 	method := r.Method
 	cacheKey := fmt.Sprintf("epb_auth:%s:%s:%s:%s:%s", clientAuth, path, method, c.AppName(), version)
 	if cached, ok := AuthCache().Retrieve(cacheKey); ok {
-		c.log(slog.LevelDebug, "Authorization cache hit for "+method+" "+path)
+		if c.logs(slog.LevelDebug) {
+			c.log(slog.LevelDebug, "Authorization cache hit for "+method+" "+path)
+		}
 		g, _ := cached.(grant)
 		st.setGrant(g.sourceEnvID, g.sourceOrgID, g.deprecation)
 		return &intakeResponse{Status: http.StatusCreated}
@@ -59,7 +61,9 @@ func endpointAuthorize(ctx context.Context, st *requestState, r *http.Request, p
 		logUnsent("Authorization", err)
 		return nil
 	}
-	c.log(slog.LevelDebug, fmt.Sprintf("Authorization response: %d", resp.Status))
+	if c.logs(slog.LevelDebug) {
+		c.log(slog.LevelDebug, fmt.Sprintf("Authorization response: %d", resp.Status))
+	}
 	switch {
 	case resp.Status == http.StatusCreated:
 		g := grantFrom(c, resp, "Authorization granted")
@@ -77,7 +81,9 @@ func endpointAuthorize(ctx context.Context, st *requestState, r *http.Request, p
 func basicAuthenticate(ctx context.Context, st *requestState, r *http.Request, path, version string) *intakeResponse {
 	c := CurrentConfiguration()
 	// Never log the caller's Authorization header.
-	c.log(slog.LevelDebug, "Authenticating request: "+r.Method+" "+r.URL.Path)
+	if c.logs(slog.LevelDebug) {
+		c.log(slog.LevelDebug, "Authenticating request: "+r.Method+" "+r.URL.Path)
+	}
 	body := map[string]any{
 		"path":             path,
 		"http_method":      r.Method,
@@ -91,7 +97,9 @@ func basicAuthenticate(ctx context.Context, st *requestState, r *http.Request, p
 		logUnsent("Authentication", err)
 		return nil
 	}
-	c.log(slog.LevelDebug, fmt.Sprintf("Authentication response: %d", resp.Status))
+	if c.logs(slog.LevelDebug) {
+		c.log(slog.LevelDebug, fmt.Sprintf("Authentication response: %d", resp.Status))
+	}
 	if resp.Status == http.StatusCreated {
 		g := grantFrom(c, resp, "Authenticated")
 		st.mu.Lock()

@@ -179,7 +179,9 @@ func isInternal(ctx context.Context) bool { return logctx.IsInternal(ctx) }
 var internalCtx = logctx.Context()
 
 func (c Configuration) log(level slog.Level, msg string, args ...any) {
-	c.logger().Log(internalCtx, level, "[EndPointBlank] "+msg, args...)
+	if l := c.logger(level); l != nil {
+		l.Log(internalCtx, level, "[EndPointBlank] "+msg, args...)
+	}
 }
 
 func logf(level slog.Level, msg string, args ...any) {

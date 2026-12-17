@@ -155,3 +155,35 @@ func (s *syncBuffer) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+// Final review SHOULD-FIX-1: with no WithLogger and stdlib's default handler
+// (the common setup), a diagnostic below the default's level (the
+// per-request Debug lines on the authorize path) must cost nothing: no stack
+// walk, no message built.
+func TestADisabledDiagnosticAllocatesNothing(t *testing.T) {
+	freshConfig(t)
+	installStdDefault(t)
+	c := CurrentConfiguration()
+	if n := testing.AllocsPerRun(100, func() {
+		c.log(slog.LevelDebug, "Authorization cache hit")
+	}); n != 0 {
+		t.Fatalf("a disabled Debug diagnostic allocated %v times per call", n)
+	}
+}
+
+func BenchmarkDisabledDiagnosticWithTheStdDefault(b *testing.B) {
+	prev := slog.Default()
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(io.Discard)
+	slog.SetDefault(slog.New(stdDefaultHandler))
+	defer func() {
+		slog.SetDefault(prev)
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	}()
+	c := CurrentConfiguration()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		c.log(slog.LevelDebug, "Authorization cache hit")
+	}
+}
