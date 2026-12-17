@@ -17,6 +17,7 @@ func TestStripURL(t *testing.T) {
 		"  https://h/x  ":                         "https://h/x",
 		"https://[2001:DB8::1]:8443/v1":           "https://[2001:db8::1]:8443/v1",
 		"https://h/Orders/%2Fkeep":                "https://h/Orders/%2Fkeep",
+
 		"https://api.example.com/orders/widgets/42?page=2": "https://api.example.com/orders/widgets/42",
 	}
 	for in, want := range cases {
