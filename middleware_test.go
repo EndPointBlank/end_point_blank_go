@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -434,5 +435,50 @@ func TestADeclaredBodyIsReportedUpToTheCapAndHandedOnWhole(t *testing.T) {
 	}
 	if n := len(f.rows("requests")[0]["request"].(string)); n != MaxReportedRequestBody {
 		t.Fatalf("reported %d bytes", n)
+	}
+}
+
+// The README recommends LogDelayed for servers because it keeps the log
+// plane off the request path: a request completes while the log plane hangs
+// (S5).
+func TestDelayedModeKeepsAHungLogPlaneOffTheRequestPath(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f, WithLogMode(LogDelayed))
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	f.setRespond(func(call recordedCall) (int, any) {
+		if strings.HasPrefix(call.Path, "/api/application_") {
+			<-gate
+		}
+		return 201, map[string]any{}
+	})
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		LogInfo(r.Context(), "handled", nil)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	done := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://api.example.com/x", strings.NewReader("{}")))
+		done <- rec.Code
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusNoContent {
+			t.Fatalf("status %d", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the request waited for the log plane in delayed mode")
+	}
+	release()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.rows("requests")) != 1 || len(f.rows("responses")) != 1 || len(f.rows("logs")) != 1 {
+		t.Fatal("records not sent after the log plane recovered")
 	}
 }

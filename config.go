@@ -190,7 +190,10 @@ func WithWorkerCount(n int) Option {
 	}
 }
 
-// WithLogMode selects LogDirect (the default) or LogDelayed.
+// WithLogMode selects LogDirect (the default) or LogDelayed. LogDirect sends
+// each record synchronously on the caller's goroutine, so in a server the log
+// plane's latency is added to every request; use LogDelayed there, and call
+// Flush on shutdown.
 func WithLogMode(m LogMode) Option {
 	return func(s *settings) error {
 		if m != LogDirect && m != LogDelayed {

@@ -38,7 +38,9 @@ type SlogHandlerOptions struct {
 // with the request and names its caller.
 //
 // The SDK's own diagnostics are never sent through it, so it is safe to
-// install as slog's default handler.
+// install as slog's default handler. In LogDirect mode (the default) every
+// record at or above Level is a synchronous POST on the logging goroutine;
+// configure LogDelayed in a server.
 type SlogHandler struct {
 	level  slog.Leveler
 	next   slog.Handler

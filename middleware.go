@@ -31,6 +31,11 @@ import (
 //     reported, and neither is a panic with an *UnauthorizedError, which is
 //     recorded with its own status.
 //
+// In LogDirect mode (the default) the request and response records are sent
+// synchronously on the request's goroutine, so the log plane's latency (up
+// to 3 attempts of 15 seconds each per record) is added to every request;
+// servers should configure LogDelayed and call Flush on shutdown.
+//
 // Credential and cookie headers are never sent (see SensitiveHeaderNames), and
 // the masking rules run on every record. Wrap the outermost handler, e.g. a
 // ServeMux, so the matched route is known.

@@ -386,10 +386,36 @@ writes through the `log` package, and `slog.SetDefault` points the `log` package
 handler, so the two would call each other forever. `NewSlogHandler` replaces that handler with a
 `slog.TextHandler` (Info level) on the `log` package's current output rather than deadlock.
 
-Reports are sent before returning (`LogDirect`, the default) or queued onto background goroutines
-(`LogDelayed`, `WithWorkerCount` workers). In delayed mode call `endpointblank.Flush(ctx)` before
-the process exits. All writer failures are logged (through `WithLogger`); they never fail into
-your application.
+Reports are sent before returning (`LogDirect`, the default, the same as the Python SDK) or queued
+onto background goroutines (`LogDelayed`, `WithWorkerCount` workers). All writer failures are
+logged (through `WithLogger`); they never fail into your application.
+
+**`LogDirect` puts the log plane on your request path.** Each record is a synchronous `POST` of up
+to 3 attempts with a 15-second timeout each. Under `Middleware` that is two of them per request:
+the request record before your handler runs, and the response record before the response
+completes. Every `Log*` / `ReportError` call, and every record through the `slog` handler, blocks
+the same way. A slow or unreachable log plane therefore adds its latency to every request, up to
+about 90 seconds each during an outage. **For servers, use `LogDelayed`**:
+
+```go
+endpointblank.Configure(
+	endpointblank.WithLogMode(endpointblank.LogDelayed),
+	endpointblank.WithWorkerCount(4),
+)
+
+// On shutdown, after the server has stopped taking requests:
+ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+defer cancel()
+if err := endpointblank.Flush(ctx); err != nil {
+	log.Printf("EndPointBlank reports not flushed: %v", err)
+}
+```
+
+In delayed mode records wait in a queue of 500 per stream (request, response, log, error) and are
+sent in batches of up to 4; when the queue is full, new records are dropped with a warning rather
+than slowing your application. `Flush` waits for the records queued before it was called. Keep
+`LogDirect` for short-lived processes (CLIs, jobs) where every record must be sent before the
+process exits and the added latency does not matter.
 
 ### Endpoint registration
 
