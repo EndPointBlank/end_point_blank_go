@@ -55,7 +55,7 @@ type AccessTokens struct {
 // host and port), so callers for URLs under the same base URL share one
 // mint, while a slow mint for one target never holds up another.
 type mintFlight struct {
-	url    string
+	target string
 	done   chan struct{}
 	result TokenResult
 	err    error
@@ -100,19 +100,19 @@ func (t *AccessTokens) Token(ctx context.Context, baseURL string) (string, error
 // a caller whose ctx is done first gets TokenTransportError (not recorded as
 // a failure) without waiting further.
 func (t *AccessTokens) TokenResult(ctx context.Context, baseURL string) (TokenResult, error) {
-	url, ok := StripURL(baseURL)
+	target, ok := StripURL(baseURL)
 	if !ok {
 		return TokenResult{}, fmt.Errorf("an access token needs a URL: %w", ErrInvalidURL)
 	}
-	origin := originOf(url)
+	origin := originOf(target)
 	for {
-		if cached, ok := t.cachedResult(url); ok {
+		if cached, ok := t.cachedResult(target); ok {
 			return cached, nil
 		}
 		t.flightMu.Lock()
 		f := t.flights[origin]
 		if f == nil {
-			f = &mintFlight{url: url, done: make(chan struct{})}
+			f = &mintFlight{target: target, done: make(chan struct{})}
 			if t.flights == nil {
 				t.flights = map[string]*mintFlight{}
 			}
@@ -126,7 +126,7 @@ func (t *AccessTokens) TokenResult(ctx context.Context, baseURL string) (TokenRe
 			return TokenResult{Outcome: TokenTransportError}, nil
 		case <-f.done:
 		}
-		if f.url == url {
+		if f.target == target {
 			return f.result, f.err
 		}
 		// That mint was for another URL of this origin: its token may
@@ -147,11 +147,11 @@ func (t *AccessTokens) fly(ctx context.Context, origin string, f *mintFlight) {
 		t.flightMu.Unlock()
 		close(f.done)
 	}()
-	if cached, ok := t.cachedResult(f.url); ok {
+	if cached, ok := t.cachedResult(f.target); ok {
 		f.result = cached
 		return
 	}
-	f.result, f.err = t.mint(ctx, f.url)
+	f.result, f.err = t.mint(ctx, f.target)
 }
 
 // inFlight is the number of mints running.
@@ -162,19 +162,19 @@ func (t *AccessTokens) inFlight() int {
 }
 
 // originOf is the scheme://host[:port] of a stripped URL.
-func originOf(url string) string {
-	scheme, rest, _ := strings.Cut(url, "://")
+func originOf(target string) string {
+	scheme, rest, _ := strings.Cut(target, "://")
 	host, _, _ := strings.Cut(rest, "/")
 	return scheme + "://" + host
 }
 
-// mint asks intake for a token for url and records the outcome.
-func (t *AccessTokens) mint(ctx context.Context, url string) (TokenResult, error) {
+// mint asks intake for a token for target and records the outcome.
+func (t *AccessTokens) mint(ctx context.Context, target string) (TokenResult, error) {
 	t.mu.RLock()
-	matched := matchKey(url, t.entries)
+	matched := matchKey(target, t.entries)
 	t.mu.RUnlock()
 
-	result, err := MintAccessToken(ctx, url)
+	result, err := MintAccessToken(ctx, target)
 	if err != nil {
 		return TokenResult{}, err
 	}
@@ -192,7 +192,7 @@ func (t *AccessTokens) mint(ctx context.Context, url string) (TokenResult, error
 			token:     result.Payload["token"].(string),
 			expiredAt: parseExpiry(result.Payload["expired_at"]),
 		}
-		t.forgetFailuresLocked(url, key)
+		t.forgetFailuresLocked(target, key)
 		return result, nil
 	}
 
@@ -201,13 +201,13 @@ func (t *AccessTokens) mint(ctx context.Context, url string) (TokenResult, error
 	if matched != "" {
 		delete(t.entries, matched)
 	}
-	t.recordFailureLocked(url, result)
+	t.recordFailureLocked(target, result)
 	if result.Outcome == TokenCredentialRejected {
 		logf(slog.LevelError, fmt.Sprintf("EndPointBlank rejected the credential while generating an access "+
 			"token for %s (HTTP 401). Retrying will not help: the client_id/client_secret is invalid or "+
-			"revoked and must be re-issued.", url))
+			"revoked and must be re-issued.", target))
 	} else {
-		logf(slog.LevelError, fmt.Sprintf("Failed to generate access token for %s: %s", url, failureReason(result)))
+		logf(slog.LevelError, fmt.Sprintf("Failed to generate access token for %s: %s", target, failureReason(result)))
 	}
 	return result, nil
 }
@@ -215,13 +215,13 @@ func (t *AccessTokens) mint(ctx context.Context, url string) (TokenResult, error
 // Exists reports whether a token covering baseURL has 30 seconds or more
 // left.
 func (t *AccessTokens) Exists(baseURL string) bool {
-	url, ok := StripURL(baseURL)
+	target, ok := StripURL(baseURL)
 	if !ok {
 		return false
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	key := matchKey(url, t.entries)
+	key := matchKey(target, t.entries)
 	if key == "" {
 		return false
 	}
@@ -232,13 +232,13 @@ func (t *AccessTokens) Exists(baseURL string) bool {
 // whether there is one. A record is dropped as soon as a mint covering the
 // same URL works, and by Clear. Only the most recent 64 targets are kept.
 func (t *AccessTokens) LastFailure(baseURL string) (TokenResult, bool) {
-	url, ok := StripURL(baseURL)
+	target, ok := StripURL(baseURL)
 	if !ok {
 		return TokenResult{}, false
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	key := matchKey(url, t.failures)
+	key := matchKey(target, t.failures)
 	if key == "" {
 		return TokenResult{}, false
 	}
@@ -270,10 +270,10 @@ func (t *AccessTokens) Clear() {
 	t.failureOrder = nil
 }
 
-func (t *AccessTokens) cachedResult(url string) (TokenResult, bool) {
+func (t *AccessTokens) cachedResult(target string) (TokenResult, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	key := matchKey(url, t.entries)
+	key := matchKey(target, t.entries)
 	if key == "" {
 		return TokenResult{}, false
 	}
@@ -288,11 +288,11 @@ func (t *AccessTokens) cachedResult(url string) (TokenResult, bool) {
 	}}, true
 }
 
-func (t *AccessTokens) recordFailureLocked(url string, result TokenResult) {
-	if _, ok := t.failures[url]; !ok {
-		t.failureOrder = append(t.failureOrder, url)
+func (t *AccessTokens) recordFailureLocked(target string, result TokenResult) {
+	if _, ok := t.failures[target]; !ok {
+		t.failureOrder = append(t.failureOrder, target)
 	}
-	t.failures[url] = result
+	t.failures[target] = result
 	for len(t.failureOrder) > failureCap {
 		delete(t.failures, t.failureOrder[0])
 		t.failureOrder = t.failureOrder[1:]
@@ -301,10 +301,10 @@ func (t *AccessTokens) recordFailureLocked(url string, result TokenResult) {
 
 // forgetFailuresLocked drops the records a successful mint has answered: the
 // URL asked for and everything under the canonical key.
-func (t *AccessTokens) forgetFailuresLocked(url, key string) {
+func (t *AccessTokens) forgetFailuresLocked(target, key string) {
 	order := t.failureOrder[:0:0]
 	for _, u := range t.failureOrder {
-		if u == url || u == key || strings.HasPrefix(u, key+"/") {
+		if u == target || u == key || strings.HasPrefix(u, key+"/") {
 			delete(t.failures, u)
 			continue
 		}
@@ -313,15 +313,15 @@ func (t *AccessTokens) forgetFailuresLocked(url, key string) {
 	t.failureOrder = order
 }
 
-// matchKey returns the longest key covering url (equal to it, or a path
+// matchKey returns the longest key covering target (equal to it, or a path
 // prefix of it), or "".
-func matchKey[V any](url string, entries map[string]V) string {
-	if url == "" {
+func matchKey[V any](target string, entries map[string]V) string {
+	if target == "" {
 		return ""
 	}
 	best := ""
 	for key := range entries {
-		if (url == key || strings.HasPrefix(url, key+"/")) && len(key) > len(best) {
+		if (target == key || strings.HasPrefix(target, key+"/")) && len(key) > len(best) {
 			best = key
 		}
 	}
@@ -388,7 +388,7 @@ func failureReason(r TokenResult) string {
 // an HTML page is still TokenCredentialRejected. Only a request that never
 // completed is TokenTransportError.
 func MintAccessToken(ctx context.Context, baseURL string) (TokenResult, error) {
-	url, ok := StripURL(baseURL)
+	target, ok := StripURL(baseURL)
 	if !ok {
 		return TokenResult{}, fmt.Errorf("an access token needs a URL: %w", ErrInvalidURL)
 	}
@@ -401,14 +401,14 @@ func MintAccessToken(ctx context.Context, baseURL string) (TokenResult, error) {
 	if err != nil {
 		return TokenResult{}, err
 	}
-	body := map[string]any{"base_url": url}
+	body := map[string]any{"base_url": target}
 	if ttl := c.TokenTTL(); ttl > 0 {
 		body["token_ttl"] = int64(ttl / time.Second)
 	}
 	resp, err := c.post(ctx, tokenURL, auth, body)
 	if err != nil {
 		if isTransport(err) {
-			c.log(slog.LevelError, "Access token request to "+url+" did not complete")
+			c.log(slog.LevelError, "Access token request to "+target+" did not complete")
 			return TokenResult{Outcome: TokenTransportError}, nil
 		}
 		return TokenResult{}, err

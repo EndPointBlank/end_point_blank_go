@@ -296,7 +296,7 @@ Both `POST` to `{base_url}/api/authorize` and send the same fields under the sam
 | `path` | the **route pattern**, not the URL that was called: `/students/{id}`, never `/students/42`. See below |
 | `http_method` | the request method |
 | `endpoint_version` | the version detected (`FindVersion`), or `null`. Drives the deprecation lookup behind the `Deprecation` and `Sunset` headers |
-| `source_ip` | the client address, from `X-Forwarded-For` where present and the connection otherwise |
+| `source_ip` | the client address, from the first `X-Forwarded-For` hop where present (even with `WithTrustProxyHeaders(false)`) and the connection otherwise. A caller can set it, so it is informational only |
 
 This service's own credential travels in the request's `Authorization` header as Basic, not in
 the body.
@@ -325,7 +325,8 @@ an authorized request does not cost a round trip every time. `Authenticated` nev
 this cache. Each entry's validity is re-checked against the *currently* configured TTL on every
 read: lowering it shortens the remaining life of entries already cached, and raising it never
 extends an entry past the expiry it was written with. With the cache disabled (`0`), the next
-authorization or direct cache call (`endpointblank.AuthCache()`) clears the **entire** cache of
+authorization or direct cache call (`endpointblank.AuthCache()`; its `Keys()` embed callers'
+`Authorization` headers, so never log them) clears the **entire** cache of
 that process. The cache is per process; there is no action that clears every replica's.
 
 A grant also names the service that called you. `Authorized` reads
@@ -482,6 +483,12 @@ applied only within the path-selected node(s). When a `Regex` is present, `Repla
 supports backreferences: `$1`, `$2`, ... insert capture groups (`$0` the whole match; `$$` for a
 literal `$`; an out-of-range or non-participating group expands to `""`).
 
+A masked JSON body is sent re-encoded compactly with sorted keys and unescaped non-ASCII, where the
+Python SDK keeps insertion order with `", "` / `": "` separators and `\uXXXX` escapes: the same
+JSON value, different bytes. A regex that can match the empty string also differs from Python at
+an empty match right after a non-empty one (`a*` on `baaac` with `R`: Go `RbRcR`, Python
+`RbRRcR`).
+
 Masking never fails: an uncompilable regex, a blank/malformed/unsupported path, a non-JSON body,
 or a missing field all degrade to a no-op. A mask hook that panics drops the record rather than
 sending it unmasked. Stacktraces and log messages are never masked.
@@ -519,7 +526,8 @@ org, err := mgmt.GetOrganization(ctx)
 fmt.Println(org.Name, org.Key.Scope) // "read" or "write"
 ```
 
-Every call takes a `context.Context`. Optional request fields are params-struct fields: an empty
+Every call takes a `context.Context`; give it a deadline, since the default HTTP client bounds
+the wait for response headers (30 seconds) but not a response body that stalls. Optional request fields are params-struct fields: an empty
 string or a nil pointer is left out of the request.
 
 ### Lists and pagination

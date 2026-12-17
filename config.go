@@ -225,8 +225,10 @@ func WithApplicationVersion(v string) Option {
 }
 
 // WithTokenTTL sets the access-token TTL requested from the token endpoint,
-// sent as whole seconds. 0 (the default) leaves it to intake; a negative
-// value or one that is not a whole number of seconds is refused.
+// sent as whole seconds. 0 (the default) leaves it to intake: token_ttl is
+// then not sent at all (Python sends any value it was given, 0 included; Go
+// has no unset value distinct from 0). A negative value or one that is not a
+// whole number of seconds is refused.
 func WithTokenTTL(d time.Duration) Option {
 	return func(s *settings) error {
 		if d < 0 || d%time.Second != 0 {
@@ -292,6 +294,10 @@ func WithDeriveBaseURLFromClientID(v bool) Option {
 
 // WithHTTPClient sets the *http.Client used for calls to intake. The default
 // has a 3 second connect timeout and a 5 second wait for response headers.
+//
+// The SDK header is set under the exact name "x-epb-sdk", not the canonical
+// "X-Epb-Sdk", so the wire matches the other SDKs; a RoundTripper of yours
+// reads it with req.Header["x-epb-sdk"], not req.Header.Get.
 func WithHTTPClient(c *http.Client) Option {
 	return func(s *settings) error { s.httpClient = c; return nil }
 }

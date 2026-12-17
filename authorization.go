@@ -22,11 +22,11 @@ import (
 // do not make the call. It returns ErrInvalidURL (wrapped) for a URL that is
 // not an absolute http or https URL with a host, and a *ConfigurationError
 // when the client ID or secret is missing; no request is made for either.
-func AuthorizationHeader(ctx context.Context, url string) (string, error) {
-	if url == "" {
+func AuthorizationHeader(ctx context.Context, target string) (string, error) {
+	if target == "" {
 		return "", fmt.Errorf("AuthorizationHeader requires the URL you are about to call: %w", ErrInvalidURL)
 	}
-	stripped, ok := StripURL(url)
+	stripped, ok := StripURL(target)
 	if !ok {
 		return "", fmt.Errorf("AuthorizationHeader: %w", ErrInvalidURL)
 	}

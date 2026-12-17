@@ -134,7 +134,9 @@ func (c *AuthenticationCache) Size() int {
 	return len(c.entries)
 }
 
-// Keys returns the keys held, including any no longer valid.
+// Keys returns the keys held, including any no longer valid (as Python's
+// keys()). A key embeds the caller's raw Authorization header, so treat the
+// result as a credential: do not log it.
 func (c *AuthenticationCache) Keys() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

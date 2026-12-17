@@ -205,7 +205,9 @@ func validPort(value string) int {
 }
 
 // sourceIP is the client address: the first X-Forwarded-For hop where
-// present, else the connection's remote address.
+// present, else the connection's remote address. The first hop is read even
+// with WithTrustProxyHeaders(false) (Python parity), so a caller can choose
+// the source_ip it reports: it is informational, never an access control.
 func sourceIP(r *http.Request) string {
 	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
 		first, _, _ := strings.Cut(fwd, ",")

@@ -7,7 +7,8 @@
 //	if err != nil { ... }
 //	org, err := mgmt.GetOrganization(ctx)
 //
-// Every call takes a context, returns an *Error (match it with errors.Is
+// Every call takes a context (give it a deadline: the default HTTP client
+// has none for reading a response body), returns an *Error (match it with errors.Is
 // against ErrNotFound, ErrConflict, ...) when the API refuses it, and never
 // puts the key in an error, a log line or a formatted value.
 package management
@@ -111,7 +112,9 @@ func WithMaxRetryWait(d time.Duration) Option {
 }
 
 // WithHTTPClient sets the http.Client requests are sent with. The default
-// allows 3 seconds to connect and 30 to the first response byte.
+// allows 3 seconds to connect and 30 to the first response byte, and sets no
+// overall timeout: a response body that stalls is read until the call's
+// context ends, so pass a context with a deadline.
 func WithHTTPClient(c *http.Client) Option {
 	return func(s *settings) error {
 		if c == nil {
