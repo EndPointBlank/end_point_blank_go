@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"log/slog"
+	"reflect"
 	"time"
 )
 
@@ -15,6 +17,16 @@ type SlogHandlerOptions struct {
 	Level slog.Leveler
 	// Next, when set, also receives every record (subject to its own
 	// Enabled), so the handler can sit in front of your existing one.
+	//
+	// Pass a concrete handler, such as slog.NewTextHandler(os.Stderr, nil).
+	// slog.Default().Handler(), before any slog.SetDefault, is stdlib's
+	// handler, which writes through the log package; once the SlogHandler is
+	// installed with slog.SetDefault, the log package writes back into it, and
+	// the loop would deadlock the first goroutine that logs. NewSlogHandler
+	// therefore replaces that handler with a slog.TextHandler at Info level,
+	// writing to the log package's output as it is when NewSlogHandler is
+	// called (os.Stderr unless log.SetOutput changed it). Attributes added to
+	// it with Logger.With before then are not kept.
 	Next slog.Handler
 }
 
@@ -47,8 +59,19 @@ func NewSlogHandler(opts *SlogHandlerOptions) *SlogHandler {
 			h.level = opts.Level
 		}
 		h.next = opts.Next
+		if isStdDefaultHandler(h.next) {
+			h.next = slog.NewTextHandler(log.Writer(), &slog.HandlerOptions{Level: slog.LevelInfo})
+		}
 	}
 	return h
+}
+
+// isStdDefaultHandler reports whether h is the handler slog.Default() has
+// until slog.SetDefault is called (an unexported stdlib type). It writes
+// through the log package, which slog.SetDefault redirects into the new
+// default handler: as Next of that handler it would loop.
+func isStdDefaultHandler(h slog.Handler) bool {
+	return h != nil && reflect.TypeOf(h).String() == "*slog.defaultHandler"
 }
 
 func (h *SlogHandler) sends(ctx context.Context, level slog.Level) bool {

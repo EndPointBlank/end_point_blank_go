@@ -22,7 +22,13 @@ const (
 	providerSecret       = "provider-secret"
 )
 
+// stdDefaultHandler is slog.Default().Handler() as the process starts:
+// stdlib's handler writing through the log package. TestMain replaces the
+// default, so tests that need the original take it from here.
+var stdDefaultHandler slog.Handler
+
 func TestMain(m *testing.M) {
+	stdDefaultHandler = slog.Default().Handler()
 	retrySleep = func(context.Context, time.Duration) {}
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	os.Exit(m.Run())

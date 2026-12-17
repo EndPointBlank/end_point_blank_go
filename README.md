@@ -369,16 +369,21 @@ endpointblank.LogFatal(ctx, "Out of memory", nil)
 ```
 
 Pass the request's context inside a handler so the entry is correlated with the request. To send
-your existing `log/slog` output, install the handler (it can forward to your current one):
+your existing `log/slog` output, install the handler, forwarding to a concrete handler of your
+own:
 
 ```go
 slog.SetDefault(slog.New(endpointblank.NewSlogHandler(&endpointblank.SlogHandlerOptions{
 	Level: slog.LevelWarn,
-	Next:  slog.Default().Handler(),
+	Next:  slog.NewTextHandler(os.Stderr, nil),
 })))
 ```
 
-The SDK's own diagnostics are never sent back through it.
+The SDK's own diagnostics are never sent back through it. Do not forward to
+`slog.Default().Handler()` taken before any `slog.SetDefault`: that is stdlib's handler, which
+writes through the `log` package, and `slog.SetDefault` points the `log` package back at the new
+handler, so the two would call each other forever. `NewSlogHandler` replaces that handler with a
+`slog.TextHandler` (Info level) on the `log` package's current output rather than deadlock.
 
 Reports are sent before returning (`LogDirect`, the default) or queued onto background goroutines
 (`LogDelayed`, `WithWorkerCount` workers). In delayed mode call `endpointblank.Flush(ctx)` before
