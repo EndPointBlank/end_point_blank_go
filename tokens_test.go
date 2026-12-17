@@ -1,0 +1,385 @@
+package endpointblank
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func tokenAnswer(token, baseURL string) map[string]any {
+	return map[string]any{"token": token, "base_url": baseURL, "expired_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+}
+
+func TestAuthorizationHeaderMintsABearerToken(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	header, err := AuthorizationHeader(context.Background(), "https://api.example.com/orders")
+	if err != nil || header != "Bearer tok-1" {
+		t.Fatalf("%q %v", header, err)
+	}
+	calls := f.callsTo("/api/access_token")
+	if len(calls) != 1 {
+		t.Fatalf("%d mints", len(calls))
+	}
+	call := calls[0]
+	if call.Method != http.MethodPost || call.Body["base_url"] != "https://api.example.com/orders" {
+		t.Fatalf("unexpected mint %+v", call)
+	}
+	if _, ok := call.Body["token_ttl"]; ok {
+		t.Fatal("token_ttl sent without being configured")
+	}
+	if call.Header.Get("Authorization") != "Basic cHJvdmlkZXItaWQ6cHJvdmlkZXItc2VjcmV0" {
+		t.Fatalf("intake auth = %q", call.Header.Get("Authorization"))
+	}
+	if call.Header.Get("x-epb-sdk") != "go/0.1.0" || call.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("headers = %v", call.Header)
+	}
+}
+
+func TestTokensAreCachedUnderTheCanonicalBaseURL(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	ctx := context.Background()
+	for _, url := range []string{"https://api.example.com/orders/1", "https://api.example.com/orders/2", "https://api.example.com"} {
+		if h, err := AuthorizationHeader(ctx, url); err != nil || h != "Bearer tok-1" {
+			t.Fatalf("%s: %q %v", url, h, err)
+		}
+	}
+	if n := len(f.callsTo("/api/access_token")); n != 1 {
+		t.Fatalf("%d mints for one environment", n)
+	}
+	// A different host is not covered by the entry.
+	_, _ = AuthorizationHeader(ctx, "https://other.example.com/x")
+	if n := len(f.callsTo("/api/access_token")); n != 2 {
+		t.Fatalf("%d mints", n)
+	}
+	// Prefix matching is by path segment, not by string.
+	if Tokens().Exists("https://api.example.community/x") {
+		t.Fatal("matched a different host by string prefix")
+	}
+	if !Tokens().Exists("https://api.example.com/orders") {
+		t.Fatal("entry not found")
+	}
+}
+
+func TestUserinfoQueryAndFragmentNeverReachIntake(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	f.setRespond(func(recordedCall) (int, any) { return 422, map[string]any{"error": "no environment"} })
+	_, err := AuthorizationHeader(context.Background(), "https://user:pw@API.example.com:443/orders?api_key=SECRET#frag")
+	var tu *TokenUnavailableError
+	if !errors.As(err, &tu) {
+		t.Fatalf("err = %v", err)
+	}
+	sent := f.callsTo("/api/access_token")[0].Body["base_url"]
+	if sent != "https://api.example.com/orders" {
+		t.Fatalf("sent %q", sent)
+	}
+	for _, text := range []string{err.Error(), tu.BaseURL, fmt.Sprintf("%+v", tu)} {
+		if strings.Contains(text, "SECRET") || strings.Contains(text, "pw") || strings.Contains(text, "frag") {
+			t.Fatalf("leaked: %s", text)
+		}
+	}
+	if tu.BaseURL != "https://api.example.com/orders" {
+		t.Fatal(tu.BaseURL)
+	}
+}
+
+func TestTokenUnavailableOutcomes(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		body    any
+		outcome TokenOutcome
+		reason  string
+	}{
+		{"credential rejected", 401, map[string]any{"error": "invalid credentials"}, TokenCredentialRejected, "re-issue the credential"},
+		{"credential rejected by an html proxy", 401, "<html>nope</html>", TokenCredentialRejected, "(HTTP 401)"},
+		{"request rejected", 422, map[string]any{"error": "unknown base url"}, TokenRequestRejected, "check the URL"},
+		{"bad request", 400, map[string]any{"error": "bad ttl"}, TokenRequestRejected, "(HTTP 400)"},
+		{"server error", 500, map[string]any{"error": "boom"}, TokenServerError, "may be transient"},
+		{"2xx without base_url", 201, map[string]any{"token": "live-token"}, TokenServerError, "(HTTP 201)"},
+		{"2xx without token", 200, map[string]any{"base_url": "https://api.example.com"}, TokenServerError, "(HTTP 200)"},
+		{"2xx that is not json", 200, "<html>", TokenServerError, "(HTTP 200)"},
+		{"2xx json array", 200, []any{"x"}, TokenServerError, "(HTTP 200)"},
+		{"2xx token not a string", 201, map[string]any{"token": 5, "base_url": "https://api.example.com"}, TokenServerError, "(HTTP 201)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeIntake(t)
+			configureFor(t, f)
+			f.setRespond(func(recordedCall) (int, any) { return tc.status, tc.body })
+			_, err := AuthorizationHeader(context.Background(), "https://api.example.com/orders")
+			var tu *TokenUnavailableError
+			if !errors.As(err, &tu) {
+				t.Fatalf("err = %v", err)
+			}
+			if tu.Outcome() != tc.outcome || tu.Status != tc.status || tu.Unexpected {
+				t.Fatalf("outcome %v status %d unexpected %v", tu.Outcome(), tu.Status, tu.Unexpected)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, tc.reason) || !strings.Contains(msg, CredentialsNeverSent) {
+				t.Fatalf("message %q", msg)
+			}
+			for _, leak := range []string{"invalid credentials", "boom", "live-token", "<html", "unknown base url"} {
+				if strings.Contains(msg, leak) {
+					t.Fatalf("message repeats intake's body: %q", msg)
+				}
+			}
+			if tu.Failure.Payload != nil {
+				t.Fatal("the failure carries the payload")
+			}
+			failure, ok := Tokens().LastFailure("https://api.example.com/orders/7")
+			if !ok || failure.Outcome != tc.outcome {
+				t.Fatalf("LastFailure = %+v %v", failure, ok)
+			}
+		})
+	}
+}
+
+func TestAnUnreachableIntakeIsATransportError(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	f.Close()
+	_, err := AuthorizationHeader(context.Background(), "https://api.example.com/orders")
+	var tu *TokenUnavailableError
+	if !errors.As(err, &tu) || tu.Outcome() != TokenTransportError || tu.Status != 0 || tu.Unexpected {
+		t.Fatalf("err = %#v", err)
+	}
+	if !strings.Contains(err.Error(), "could not be reached") {
+		t.Fatal(err)
+	}
+}
+
+func TestAMintThatCannotBeAttemptedIsUnexpected(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	t.Setenv(EnvBaseURL, "")
+	must(t, Configure(WithBaseURL("http://bad host")))
+	_, err := AuthorizationHeader(context.Background(), "https://api.example.com/orders")
+	var tu *TokenUnavailableError
+	if !errors.As(err, &tu) || !tu.Unexpected || tu.Outcome() != TokenTransportError || tu.Cause == nil {
+		t.Fatalf("err = %#v", err)
+	}
+	if !strings.Contains(err.Error(), "failed unexpectedly") || strings.Contains(err.Error(), "bad host") {
+		t.Fatal(err)
+	}
+	if errors.Unwrap(err) != tu.Cause {
+		t.Fatal("Unwrap does not return the cause")
+	}
+}
+
+func TestInvalidURLsAreRefusedWithoutARequest(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	for _, url := range []string{"", "ftp://h/x", "api.example.com", "https://h:99999/"} {
+		_, err := AuthorizationHeader(context.Background(), url)
+		if !errors.Is(err, ErrInvalidURL) {
+			t.Errorf("%q: err = %v", url, err)
+		}
+		if tok, err := Tokens().Token(context.Background(), url); tok != "" || err != nil {
+			t.Errorf("Token(%q) = %q, %v", url, tok, err)
+		}
+		if _, err := Tokens().TokenResult(context.Background(), url); !errors.Is(err, ErrInvalidURL) {
+			t.Errorf("TokenResult(%q) err = %v", url, err)
+		}
+	}
+	if len(f.allCalls()) != 0 {
+		t.Fatal("a request was made")
+	}
+}
+
+func TestMissingCredentialsAreAConfigurationErrorNotTokenUnavailable(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	Reset()
+	must(t, Configure(WithBaseURL(f.URL)))
+	_, err := AuthorizationHeader(context.Background(), "https://api.example.com/orders")
+	var ce *ConfigurationError
+	var tu *TokenUnavailableError
+	if !errors.As(err, &ce) || errors.As(err, &tu) {
+		t.Fatalf("err = %#v", err)
+	}
+	if len(f.allCalls()) != 0 {
+		t.Fatal("a request was made")
+	}
+}
+
+func TestTokenTTLIsSentInSeconds(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f, WithTokenTTL(10*time.Minute))
+	_, _ = AuthorizationHeader(context.Background(), "https://api.example.com/")
+	if got := jsonNumber(t, f.callsTo("/api/access_token")[0].Body["token_ttl"]); got != 600 {
+		t.Fatal(got)
+	}
+}
+
+func TestAFailedRefreshDropsTheExpiringTokenAndASuccessClearsTheFailure(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	ctx := context.Background()
+	soon := time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	f.setRespond(func(recordedCall) (int, any) {
+		return 201, map[string]any{"token": "old", "base_url": "https://api.example.com", "expired_at": soon}
+	})
+	if tok, _ := Tokens().Token(ctx, "https://api.example.com/a"); tok != "old" {
+		t.Fatal(tok)
+	}
+	// Within the 2 minute refresh buffer, so the next call mints again.
+	f.setRespond(func(recordedCall) (int, any) { return 503, map[string]any{} })
+	if tok, _ := Tokens().Token(ctx, "https://api.example.com/a"); tok != "" {
+		t.Fatalf("got %q from a failed refresh", tok)
+	}
+	if Tokens().Exists("https://api.example.com/a") {
+		t.Fatal("expiring token kept after a failed refresh")
+	}
+	if _, ok := Tokens().LastFailure("https://api.example.com/a"); !ok {
+		t.Fatal("failure not recorded")
+	}
+	f.setRespond(func(recordedCall) (int, any) { return 201, tokenAnswer("new", "https://api.example.com") })
+	if tok, _ := Tokens().Token(ctx, "https://api.example.com/a"); tok != "new" {
+		t.Fatal(tok)
+	}
+	if _, ok := Tokens().LastFailure("https://api.example.com/a"); ok {
+		t.Fatal("failure kept after a success")
+	}
+}
+
+func TestAResolvedKeyReplacesTheEntryItRefreshed(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	ctx := context.Background()
+	soon := time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	f.setRespond(func(recordedCall) (int, any) {
+		return 201, map[string]any{"token": "a", "base_url": "https://api.example.com/orders", "expired_at": soon}
+	})
+	_, _ = Tokens().Token(ctx, "https://api.example.com/orders/1")
+	f.setRespond(func(recordedCall) (int, any) { return 201, tokenAnswer("b", "https://api.example.com") })
+	if tok, _ := Tokens().Token(ctx, "https://api.example.com/orders/1"); tok != "b" {
+		t.Fatal(tok)
+	}
+	Tokens().mu.RLock()
+	defer Tokens().mu.RUnlock()
+	if _, ok := Tokens().entries["https://api.example.com/orders"]; ok || len(Tokens().entries) != 1 {
+		t.Fatalf("entries = %v", Tokens().entries)
+	}
+}
+
+func TestFailureRecordsAreBounded(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	f.setRespond(func(recordedCall) (int, any) { return 401, map[string]any{} })
+	for i := 0; i < 100; i++ {
+		_, _ = Tokens().Token(context.Background(), fmt.Sprintf("https://api.example.com/orders/%d", i))
+	}
+	Tokens().mu.RLock()
+	n := len(Tokens().failures)
+	Tokens().mu.RUnlock()
+	if n != failureCap {
+		t.Fatalf("%d failure records", n)
+	}
+	if _, ok := Tokens().LastFailure("https://api.example.com/orders/0"); ok {
+		t.Fatal("the oldest record was kept")
+	}
+	if _, ok := Tokens().LastFailure("https://api.example.com/orders/99"); !ok {
+		t.Fatal("the newest record was dropped")
+	}
+}
+
+func TestInvalidateOnlyDropsTheTokenStillHeld(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	_, _ = Tokens().Token(context.Background(), "https://api.example.com/x")
+	Tokens().Invalidate("someone-elses")
+	if !Tokens().Exists("https://api.example.com/x") {
+		t.Fatal("dropped for a token not held")
+	}
+	Tokens().Invalidate("tok-1")
+	if Tokens().Exists("https://api.example.com/x") {
+		t.Fatal("not dropped")
+	}
+}
+
+func TestConcurrentCallersShareOneMint(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if h, err := AuthorizationHeader(context.Background(), fmt.Sprintf("https://api.example.com/o/%d", i)); err != nil || h != "Bearer tok-1" {
+				t.Errorf("%q %v", h, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if n := len(f.callsTo("/api/access_token")); n != 1 {
+		t.Fatalf("%d mints", n)
+	}
+}
+
+func TestTransportAndSetBearer(t *testing.T) {
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	var seen []string
+	var status = http.StatusOK
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		w.WriteHeader(status)
+	}))
+	defer provider.Close()
+	f.setRespond(func(recordedCall) (int, any) { return 201, tokenAnswer("tok-p", provider.URL) })
+
+	client := &http.Client{Transport: NewTransport(nil)}
+	resp, err := client.Get(provider.URL + "/orders?x=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(seen) != 1 || seen[0] != "Bearer tok-p" {
+		t.Fatalf("provider saw %v", seen)
+	}
+
+	// A 401 from the provider discards the token, so the next call mints.
+	status = http.StatusUnauthorized
+	resp, _ = client.Get(provider.URL + "/orders")
+	resp.Body.Close()
+	if Tokens().Exists(provider.URL) {
+		t.Fatal("refused token kept")
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, provider.URL+"/orders", nil)
+	if err := SetBearer(req); err != nil || req.Header.Get("Authorization") != "Bearer tok-p" {
+		t.Fatalf("%v %q", err, req.Header.Get("Authorization"))
+	}
+
+	// No token: nothing is sent to the provider, and no Basic header either.
+	Tokens().Clear()
+	f.setRespond(func(recordedCall) (int, any) { return 401, map[string]any{} })
+	before := len(seen)
+	_, err = client.Post(provider.URL+"/orders", "text/plain", io.NopCloser(strings.NewReader("x")))
+	var tu *TokenUnavailableError
+	if !errors.As(err, &tu) || len(seen) != before {
+		t.Fatalf("err = %v, provider calls %d -> %d", err, before, len(seen))
+	}
+}
+
+func TestDeprecatedBasicFallbackDoesNotExist(t *testing.T) {
+	// The header for a provider is only ever Bearer: make sure the client
+	// credential cannot appear in it on any failure path.
+	f := newFakeIntake(t)
+	configureFor(t, f)
+	f.setRespond(func(recordedCall) (int, any) { return 500, map[string]any{} })
+	h, err := AuthorizationHeader(context.Background(), "https://api.example.com")
+	if h != "" || err == nil || strings.Contains(err.Error(), providerSecret) {
+		t.Fatalf("%q %v", h, err)
+	}
+}
