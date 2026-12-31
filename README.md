@@ -506,6 +506,10 @@ Masking never fails: an uncompilable regex, a blank/malformed/unsupported path, 
 or a missing field all degrade to a no-op. A mask hook that panics drops the record rather than
 sending it unmasked. Stacktraces and log messages are never masked.
 
+A JSON request body over 1 MiB (`MaxReportedRequestBody`) is only copied in part, and part of a
+JSON document cannot be masked. When a rule targets the request body, such a body is reported as
+`[redacted: over 1048576 bytes, too large to mask]`; your handler still receives it whole.
+
 **Credential and cookie headers are never sent.** Before any rule runs, request and response
 records drop these headers, whatever their letter case: `Authorization`, `Proxy-Authorization`,
 `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`,
