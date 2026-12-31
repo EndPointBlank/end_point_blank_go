@@ -1,6 +1,8 @@
 package endpointblank
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
@@ -80,4 +82,28 @@ func TestREADMEGoSnippetsAreCompiled(t *testing.T) {
 		checked++
 	}
 	t.Logf("%d README snippets compiled", checked)
+}
+
+// Every version the README declares must be one FindVersion can return, or a
+// reader who copies the example registers a version no request ever matches.
+func TestREADMEVersionsAreTheOnesFindVersionReturns(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declaration := regexp.MustCompile(`(?m)^.*(?:router\.Handle(?:Func)?|EndpointsForPattern)\(.*$`)
+	quoted := regexp.MustCompile(`, "([^"]*)"`)
+	checked := 0
+	for _, line := range declaration.FindAllString(string(readme), -1) {
+		for _, m := range quoted.FindAllStringSubmatch(line, -1) {
+			r := httptest.NewRequest(http.MethodGet, "/api/v"+strings.TrimPrefix(m[1], "v")+"/users", nil)
+			if got := FindVersion(r); got != m[1] {
+				t.Errorf("README declares version %q, but a request for it reads as %q: %s", m[1], got, line)
+			}
+			checked++
+		}
+	}
+	if checked < 4 {
+		t.Fatalf("checked only %d version declarations in the README", checked)
+	}
 }

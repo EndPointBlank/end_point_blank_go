@@ -440,8 +440,8 @@ each route registered through it:
 ```go
 mux := http.NewServeMux()
 router := endpointblank.NewRouter(mux)
-router.HandleFunc("GET /api/v1/users", listUsers, "v1", "v2")
-router.Handle("POST /api/v1/users", endpointblank.Authorized(http.HandlerFunc(createUser)), "v1")
+router.HandleFunc("GET /api/v1/users", listUsers, "1", "2")
+router.Handle("POST /api/v1/users", endpointblank.Authorized(http.HandlerFunc(createUser)), "1")
 
 go func() {
 	if err := router.Register(context.Background()); err != nil {
@@ -453,9 +453,15 @@ http.ListenAndServe(":8080", endpointblank.Middleware(router))
 ```
 
 Or build the list yourself: `endpointblank.RegisterEndpoints(ctx, endpoints)`, with
-`endpointblank.EndpointsForPattern("GET /students/{id}", "v1")` for each route. A pattern
+`endpointblank.EndpointsForPattern("GET /students/{id}", "1")` for each route. A pattern
 without a method is registered as GET; HEAD and OPTIONS are not registered. A version's lifecycle
 state (current, deprecated) is managed in the EndPointBlank portal.
+
+**Declare a version as the number alone: `"1"`, not `"v1"`.** `FindVersion` reads
+`Accept: application/vnd.api.v1+json`, `X-Api-Version: v1`, `?version=v1` and `/v1/` all as `"1"`,
+and EndPointBlank compares the two strings exactly. A route declared as `"v1"` is still authorized,
+but its calls are not counted against that version, and callers never get its `Deprecation` and
+`Sunset` headers. With your own `WithVersionFinder`, declare exactly the strings it returns.
 
 ### Data masking
 

@@ -16,7 +16,8 @@ type Endpoint struct {
 	Path string `json:"path"`
 	// HTTPMethod is the method, upper case.
 	HTTPMethod string `json:"http_method"`
-	// EndpointVersions are the API versions the route serves ("v1", "v2").
+	// EndpointVersions are the API versions the route serves, spelled the way
+	// FindVersion returns them: "1", not "v1". They are compared exactly.
 	// Lifecycle state (current, deprecated, ...) is not declared here: it is
 	// managed in the EndPointBlank portal.
 	EndpointVersions []string `json:"endpoint_versions"`
@@ -100,7 +101,7 @@ func dedupe(values []string) []string {
 //
 //	mux := http.NewServeMux()
 //	router := endpointblank.NewRouter(mux)
-//	router.HandleFunc("GET /api/v1/users", listUsers, "v1", "v2")
+//	router.HandleFunc("GET /api/v1/users", listUsers, "1", "2")
 //	go router.Register(context.Background())
 type Router struct {
 	mux       *http.ServeMux

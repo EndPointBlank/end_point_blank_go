@@ -38,7 +38,7 @@ func TestAuthorizationHeaderMintsABearerToken(t *testing.T) {
 	if call.Header.Get("Authorization") != "Basic cHJvdmlkZXItaWQ6cHJvdmlkZXItc2VjcmV0" {
 		t.Fatalf("intake auth = %q", call.Header.Get("Authorization"))
 	}
-	if call.Header.Get("x-epb-sdk") != "go/0.1.0" || call.Header.Get("Content-Type") != "application/json" {
+	if call.Header.Get("x-epb-sdk") != "go/0.1.1" || call.Header.Get("Content-Type") != "application/json" {
 		t.Fatalf("headers = %v", call.Header)
 	}
 }

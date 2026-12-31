@@ -133,8 +133,8 @@ func readmeDelayedMode() {
 func readmeRouter() {
 	mux := http.NewServeMux()
 	router := endpointblank.NewRouter(mux)
-	router.HandleFunc("GET /api/v1/users", listUsers, "v1", "v2")
-	router.Handle("POST /api/v1/users", endpointblank.Authorized(http.HandlerFunc(createUser)), "v1")
+	router.HandleFunc("GET /api/v1/users", listUsers, "1", "2")
+	router.Handle("POST /api/v1/users", endpointblank.Authorized(http.HandlerFunc(createUser)), "1")
 
 	go func() {
 		if err := router.Register(context.Background()); err != nil {
