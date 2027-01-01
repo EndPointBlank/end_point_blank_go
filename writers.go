@@ -262,6 +262,34 @@ func readBody(r *http.Request) any {
 	return strings.ToValidUTF8(string(head), "\uFFFD")
 }
 
+// oversizedBodyMarker is reported in place of a request body too large to mask.
+var oversizedBodyMarker = fmt.Sprintf("[redacted: over %d bytes, too large to mask]", MaxReportedRequestBody)
+
+// maskableBody returns what the request record may carry of body, as readBody
+// copied it. A JSON body longer than MaxReportedRequestBody was cut, so it no
+// longer parses: a path rule would find nothing to mask in it and a regex
+// could miss an escaped or split value (sc-1795). When a rule targets the
+// request body, such a body is replaced whole by oversizedBodyMarker, as
+// intake does with a body it cannot mask, rather than read into memory whole.
+func maskableBody(body any, length int64, rules []MaskingRule) any {
+	s, ok := body.(string)
+	if !ok || length <= MaxReportedRequestBody || !startsLikeJSON(s) {
+		return body
+	}
+	for _, rule := range rules {
+		if rule.Target == MaskRequestBody && !rule.Disabled {
+			return oversizedBodyMarker
+		}
+	}
+	return body
+}
+
+// startsLikeJSON reports whether s begins as a JSON object, array or string.
+func startsLikeJSON(s string) bool {
+	s = strings.TrimLeft(s, " \t\r\n")
+	return s != "" && strings.IndexByte(`{["`, s[0]) >= 0
+}
+
 func writeRequestRecord(r *http.Request, st *requestState) {
 	defer recoverWriter("RequestWriter write")
 	c := CurrentConfiguration()
@@ -277,7 +305,7 @@ func writeRequestRecord(r *http.Request, st *requestState) {
 		"path":             r.URL.Path,
 		"http_method":      r.Method,
 		"endpoint_version": nullable(FindVersion(r)),
-		"request":          readBody(r),
+		"request":          maskableBody(readBody(r), r.ContentLength, c.MaskingRules()),
 		"sent_at":          sentAt(),
 	}
 	for k, v := range ReportedBaseURL(r, c.TrustProxyHeaders()) {

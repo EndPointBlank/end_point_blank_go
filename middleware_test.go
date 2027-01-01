@@ -438,6 +438,52 @@ func TestADeclaredBodyIsReportedUpToTheCapAndHandedOnWhole(t *testing.T) {
 	}
 }
 
+// sc-1795: a JSON body over the cap is cut and no longer parses, so a path rule
+// masks nothing in it. It must not be sent as it is.
+func TestABodyOverTheCapIsNotSentUnmasked(t *testing.T) {
+	pathRule := MaskingRule{Target: MaskRequestBody, Path: "$.password", ReplacementValue: "[redacted]"}
+	disabled := pathRule
+	disabled.Disabled = true
+	jsonBody := func(pad int) string {
+		return `{"password":"hunter2","zpad":"` + strings.Repeat("x", pad) + `"}`
+	}
+	cut := func(s string) string { return s[:MaxReportedRequestBody] }
+	big := jsonBody(MaxReportedRequestBody)
+	text := strings.Repeat("a", MaxReportedRequestBody) + "tail"
+	for _, tc := range []struct {
+		name  string
+		rules []MaskingRule
+		body  string
+		want  string
+	}{
+		{"under the cap, over 1024 bytes", []MaskingRule{pathRule}, jsonBody(2000), strings.Replace(jsonBody(2000), "hunter2", "[redacted]", 1)},
+		{"object over the cap", []MaskingRule{pathRule}, big, oversizedBodyMarker},
+		{"array over the cap, after whitespace", []MaskingRule{pathRule}, " \n[" + big + "]", oversizedBodyMarker},
+		{"regex rule", []MaskingRule{{Target: MaskRequestBody, Regex: "^hunter2$"}}, big, oversizedBodyMarker},
+		{"text over the cap", []MaskingRule{pathRule}, text, cut(text)},
+		{"disabled rule", []MaskingRule{disabled}, big, cut(big)},
+		{"rule for another target", []MaskingRule{{Target: MaskPath, Regex: "x"}}, big, cut(big)},
+		{"no rules", nil, big, cut(big)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeIntake(t)
+			configureFor(t, f, WithMaskingRules(tc.rules...))
+			var got string
+			h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				got = string(b)
+			}))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "http://api.example.com/login", strings.NewReader(tc.body)))
+			if got != tc.body {
+				t.Fatalf("handler read %d bytes, want the whole body (%d)", len(got), len(tc.body))
+			}
+			if sent := f.rows("requests")[0]["request"].(string); sent != tc.want {
+				t.Fatalf("reported %d bytes starting %.60q, want %d starting %.60q", len(sent), sent, len(tc.want), tc.want)
+			}
+		})
+	}
+}
+
 // The README recommends LogDelayed for servers because it keeps the log
 // plane off the request path: a request completes while the log plane hangs
 // (S5).

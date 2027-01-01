@@ -204,7 +204,7 @@ func TestWritersMaskAndNeverFail(t *testing.T) {
 		t.Fatalf("a record whose hook panicked was sent (%d hook calls)", hookCalls)
 	}
 	for _, c := range f.allCalls() {
-		if c.Header.Get("x-epb-sdk") != "go/0.1.0" || !strings.HasPrefix(c.Header.Get("Authorization"), "Basic ") {
+		if c.Header.Get("x-epb-sdk") != "go/0.1.1" || !strings.HasPrefix(c.Header.Get("Authorization"), "Basic ") {
 			t.Fatalf("%s headers %v", c.Path, c.Header)
 		}
 	}

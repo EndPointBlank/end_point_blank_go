@@ -108,7 +108,7 @@ func TestTheNamesIntakeReads(t *testing.T) {
 				call.Header.Get("Authorization") != "Basic cHJvdmlkZXItaWQ6cHJvdmlkZXItc2VjcmV0" {
 				t.Errorf("Authorization = %q", call.Header.Get("Authorization"))
 			}
-			if call.Header.Get("x-epb-sdk") != "go/0.1.0" {
+			if call.Header.Get("x-epb-sdk") != "go/0.1.1" {
 				t.Errorf("x-epb-sdk = %q", call.Header.Get("x-epb-sdk"))
 			}
 		})
@@ -240,7 +240,7 @@ func TestSDKHeaderIsSentVerbatimOnTheWire(t *testing.T) {
 	got := <-lines
 	found := false
 	for _, l := range got {
-		if l == "x-epb-sdk: go/0.1.0" {
+		if l == "x-epb-sdk: go/0.1.1" {
 			found = true
 		}
 	}

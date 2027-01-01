@@ -253,7 +253,7 @@ func TestEnvName(t *testing.T) {
 }
 
 func TestSDKHeader(t *testing.T) {
-	if SDKHeader() != "go/0.1.0" || Version != "0.1.0" {
+	if SDKHeader() != "go/0.1.1" || Version != "0.1.1" {
 		t.Fatal(SDKHeader())
 	}
 }
